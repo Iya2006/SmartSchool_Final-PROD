@@ -10,6 +10,7 @@ import {
 import { useApp } from '@/context/AppContext';
 import api from '@/lib/api';
 import { reglesDesPolices } from '@/lib/polices';
+import { ouvrirDocument } from '@/lib/telechargerPdf';
 import Pagination from '@/components/Pagination';
 
 
@@ -271,6 +272,59 @@ function BulletinsContent() {
     };
 
     // ═══ IMPRESSION ═══
+    // ─── Documents produits par le serveur (Format Zénith, satisfecit) ───
+    // Le bulletin standard s'imprime depuis l'écran ; ces deux-là sont des
+    // PDF que le serveur dessine, parce qu'ils doivent sortir identiques
+    // d'un poste à l'autre et tenir sur une page A4 exacte.
+    const [docEnCours, setDocEnCours] = useState<'zenith' | 'satisfecit' | null>(null);
+    const [docMessage, setDocMessage] = useState<string | null>(null);
+
+    const nomFichier = (b: any, prefixe: string) =>
+        `${prefixe}_${(b?.eleve_nom || '')}_${(b?.eleve_prenom || '')}.pdf`
+            .replace(/\s+/g, '_');
+
+    const editerZenith = async (b: any) => {
+        if (!b) return;
+        setDocEnCours('zenith');
+        setDocMessage(null);
+        const erreur = await ouvrirDocument(
+            `/api/evaluations/bulletins/${b.bulletin_id}/pdf?modele=zenith`,
+            { telecharger: nomFichier(b, 'bulletin_zenith') },
+        );
+        if (erreur) setDocMessage(erreur);
+        setDocEnCours(null);
+    };
+
+    const editerSatisfecit = async (b: any) => {
+        if (!b) return;
+        setDocEnCours('satisfecit');
+        setDocMessage(null);
+        // Un refus arrive ici en toutes lettres — « cet élève n'a pas obtenu
+        // le Tableau d'honneur » — et c'est la bonne réponse à afficher :
+        // elle dit pourquoi, là où un bouton grisé laisserait deviner.
+        const erreur = await ouvrirDocument(
+            `/api/evaluations/bulletins/${b.bulletin_id}/satisfecit/pdf`,
+            { telecharger: nomFichier(b, 'satisfecit') },
+        );
+        if (erreur) setDocMessage(erreur);
+        setDocEnCours(null);
+    };
+
+    const editerSatisfecitsClasse = async () => {
+        if (!selectedClasse) return;
+        setDocEnCours('satisfecit');
+        setDocMessage(null);
+        // Sans période, le serveur travaille sur le bulletin annuel : c'est
+        // exactement ce que veut dire « type ANNUEL » dans cet écran.
+        const periode = typeBulletin === 'ANNUEL' ? '' : `?trimestre_id=${selectedTrimestre}`;
+        const erreur = await ouvrirDocument(
+            `/api/evaluations/classe/${selectedClasse}/satisfecits/pdf${periode}`,
+            { telecharger: `satisfecits_classe_${selectedClasse}.pdf` },
+        );
+        if (erreur) setDocMessage(erreur);
+        setDocEnCours(null);
+    };
+
     const handlePrint = () => {
         if (!printRef.current) return;
         const content = printRef.current.innerHTML;
@@ -376,6 +430,17 @@ function BulletinsContent() {
                         <ClipboardList size={15} /> {calculAnnuel ? 'Calcul...' : 'Générer les bulletins annuels'}
                     </button>
                 )}
+                {/* Satisfecits de toute la classe, en un seul document : le
+                    secrétariat lance une impression, pas trente. Seuls les
+                    élèves éligibles y figurent, et c'est le serveur qui juge. */}
+                {selectedClasse && bulletins.length > 0 && (
+                    <button onClick={editerSatisfecitsClasse} disabled={docEnCours !== null}
+                        title="Imprimer les satisfecits de tous les élèves éligibles de la classe"
+                        style={{ padding: '10px 18px', borderRadius: '10px', border: '1.5px solid #fde68a', background: '#fffbeb', color: '#b45309', fontSize: '13.5px', fontWeight: 700, cursor: docEnCours ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Award size={15} />
+                        {docEnCours === 'satisfecit' ? 'Édition…' : 'Satisfecits de la classe'}
+                    </button>
+                )}
                 {filteredBulletins.length > 0 && (
                     <div style={{ position: 'relative', marginLeft: 'auto' }}>
                         <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
@@ -384,6 +449,20 @@ function BulletinsContent() {
                     </div>
                 )}
             </div>
+
+            {/* Message des documents serveur, visible même sans bulletin ouvert :
+                l'impression groupée se lance depuis cette barre. */}
+            {docMessage && !selectedBulletin && (
+                <div style={{
+                    margin: '0 0 14px', padding: '11px 14px', borderRadius: '10px',
+                    background: '#fffbeb', border: '1px solid #fde68a',
+                    color: '#92400e', fontSize: '13px', lineHeight: 1.55,
+                    display: 'flex', alignItems: 'flex-start', gap: '8px',
+                }}>
+                    <XCircle size={16} style={{ flex: 'none', marginTop: 1 }} />
+                    <span>{docMessage}</span>
+                </div>
+            )}
 
             {/* ═══ CONTENU PRINCIPAL ═══ */}
             {loading ? (
@@ -538,11 +617,45 @@ function BulletinsContent() {
                                         style={{ padding: '8px 18px', borderRadius: '8px', background: 'linear-gradient(135deg, #059669, #10b981)', border: 'none', color: 'white', fontSize: '12px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                         <Printer size={14} /> Imprimer
                                     </button>
-                                    <button onClick={() => setSelectedBulletin(null)}
+                                    {/* Le modèle se choisit à l'impression, et non une fois
+                                        pour toutes : une école peut éditer une classe au
+                                        format Zénith et garder son modèle habituel ailleurs. */}
+                                    <button onClick={() => editerZenith(selectedBulletin)}
+                                        disabled={docEnCours !== null}
+                                        title="Éditer ce bulletin au Format Zénith (PDF)"
+                                        style={{ padding: '8px 18px', borderRadius: '8px', background: '#eef2ff', border: '1.5px solid #c7d2fe', color: '#4338ca', fontSize: '12px', fontWeight: 700, cursor: docEnCours ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <FileText size={14} />
+                                        {docEnCours === 'zenith' ? 'Édition…' : 'Format Zénith'}
+                                    </button>
+                                    {/* Toujours proposé : c'est le serveur qui juge de
+                                        l'éligibilité, et son refus explique pourquoi. Un
+                                        bouton masqué laisserait croire à une panne. */}
+                                    <button onClick={() => editerSatisfecit(selectedBulletin)}
+                                        disabled={docEnCours !== null}
+                                        title="Éditer le satisfecit, si l'élève a obtenu le Tableau d'honneur"
+                                        style={{ padding: '8px 18px', borderRadius: '8px', background: '#fffbeb', border: '1.5px solid #fde68a', color: '#b45309', fontSize: '12px', fontWeight: 700, cursor: docEnCours ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <Award size={14} />
+                                        {docEnCours === 'satisfecit' ? 'Édition…' : 'Satisfecit'}
+                                    </button>
+                                    <button onClick={() => { setSelectedBulletin(null); setDocMessage(null); }}
                                         style={{ background: '#f1f5f9', border: 'none', borderRadius: '8px', width: '34px', height: '34px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                         <X size={16} color="#64748b" />
                                     </button>
                                 </div>
+
+                                {/* Le refus du serveur s'affiche en toutes lettres : il dit
+                                    POURQUOI, là où un bouton grisé laisserait deviner. */}
+                                {docMessage && (
+                                    <div className="no-print" style={{
+                                        margin: '10px 0 0', padding: '11px 14px', borderRadius: '10px',
+                                        background: '#fffbeb', border: '1px solid #fde68a',
+                                        color: '#92400e', fontSize: '13px', lineHeight: 1.55,
+                                        display: 'flex', alignItems: 'flex-start', gap: '8px',
+                                    }}>
+                                        <XCircle size={16} style={{ flex: 'none', marginTop: 1 }} />
+                                        <span>{docMessage}</span>
+                                    </div>
+                                )}
                             </div>
 
                             {/* ═══ BULLETIN CONTENT (PRINTABLE) ═══ */}

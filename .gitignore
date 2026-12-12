@@ -108,3 +108,11 @@ eleves*.csv
 *.csv
 *.xlsx
 !backend/**/*.csv
+
+# Apercus du modele de bulletin Zenith (regenerables)
+bulletin-zenith-*.pdf
+
+# Apercus Zenith (regenerables, hors depot)
+SATISFECIT-v*.pdf
+satisfecit-zenith-*.pdf
+cdc_zenith.txt
