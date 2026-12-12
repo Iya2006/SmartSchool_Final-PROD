@@ -25,7 +25,7 @@ from app.schemas.schemas import (
     EvaluationUpdate
 )
 from app.core.annee_lock import verifier_annee_modifiable
-from app.core.auth import require_etablissement
+from app.core.auth import get_current_user, require_etablissement
 from app.services.notation import (
     ordre_de_classement,
     calendrier_mois,
@@ -1025,6 +1025,131 @@ def apercu_resultats_annuels(classe_id: int, db: Session = Depends(get_db), etab
     res["classe_examen"] = bool(niveau and niveau.est_examen == "O")
     res["examen_national"] = niveau.examen_national if niveau else None
     return res
+
+
+# ════════════════════════════════════════════════════════════
+# SATISFECITS — la récompense du Tableau d'honneur
+#
+# L'éligibilité est jugée côté serveur, sur la distinction réellement
+# attribuée au bulletin. Masquer le bouton dans l'écran ne protégerait de
+# rien : l'adresse de la route reste devinable.
+# ════════════════════════════════════════════════════════════
+
+@router.get("/classe/{classe_id}/satisfecits/eligibles")
+def satisfecits_eligibles(
+    classe_id: int,
+    trimestre_id: Optional[int] = Query(None, description="Période ; vide = bulletin annuel"),
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+):
+    """Les élèves de la classe qui ont droit à un satisfecit.
+
+    Tous ceux qui remplissent les critères, sans quota : ce n'est pas une
+    récompense réservée aux trois premiers.
+    """
+    from app.core.satisfecit_donnees import bulletins_eligibles_de_la_classe
+
+    classe = _classe_ou_404(db, classe_id, etablissement_id)
+    _trimestre_de_la_classe(db, classe, trimestre_id)
+    eligibles = bulletins_eligibles_de_la_classe(db, classe_id, trimestre_id)
+    return {
+        "classe": classe.libelle,
+        "classe_id": classe_id,
+        "nb_eligibles": len(eligibles),
+        "eleves": [
+            {
+                "bulletin_id": b.bulletin_id,
+                "eleve_id": e.eleve_id,
+                "matricule": e.matricule,
+                "nom_complet": f"{e.prenom or ''} {e.nom or ''}".strip(),
+                "moyenne_generale": float(b.moyenne_generale) if b.moyenne_generale is not None else None,
+                "rang": b.rang,
+                "distinction": texte,
+            }
+            for b, e, texte in eligibles
+        ],
+    }
+
+
+@router.get("/bulletins/{bulletin_id}/satisfecit/pdf")
+def generer_satisfecit_pdf(
+    bulletin_id: int,
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+    current_user: dict = Depends(get_current_user),
+):
+    """Le satisfecit d'un élève.
+
+    **Refusé si l'élève n'a pas le Tableau d'honneur**, y compris quand sa
+    moyenne le mériterait mais que sa conduite le lui a retiré. C'est le
+    point du cahier des charges qui ne souffre aucune exception : un élève
+    sanctionné ne doit jamais repartir avec une récompense.
+    """
+    import io
+    from fastapi.responses import StreamingResponse
+
+    from app.core.satisfecit import generer_pdf_satisfecits
+    from app.core.satisfecit_donnees import (
+        construire, distinction_du_bulletin, journaliser,
+    )
+    from app.core.zenith_baremes import a_le_tableau_d_honneur
+
+    bulletin = _bulletin_ou_404(db, bulletin_id, etablissement_id)
+    texte = distinction_du_bulletin(db, bulletin)
+    if not a_le_tableau_d_honneur(texte):
+        raise HTTPException(
+            403,
+            "Cet élève n'a pas obtenu le Tableau d'honneur pour cette période"
+            + (f" (distinction : {texte})." if texte else ".")
+            + " Aucun satisfecit ne peut être édité.",
+        )
+
+    feuille = construire(db, bulletin, texte)
+    octets = generer_pdf_satisfecits([feuille])
+    journaliser(db, etablissement_id, current_user,
+                f"Satisfecit — {feuille['eleve']} ({feuille['classe']}, {feuille['periode']}) : 1 exemplaire")
+    nom = f"satisfecit_{feuille['eleve']}.pdf".replace(" ", "_")
+    return StreamingResponse(io.BytesIO(octets), media_type="application/pdf",
+                             headers={"Content-Disposition": f"attachment; filename={nom}"})
+
+
+@router.get("/classe/{classe_id}/satisfecits/pdf")
+def generer_satisfecits_classe_pdf(
+    classe_id: int,
+    trimestre_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+    current_user: dict = Depends(get_current_user),
+):
+    """Tous les satisfecits d'une classe, en un seul document.
+
+    Une page par élève éligible — et **seulement** les éligibles. Le
+    secrétariat lance une impression, pas trente.
+    """
+    import io
+    from fastapi.responses import StreamingResponse
+
+    from app.core.satisfecit import generer_pdf_satisfecits
+    from app.core.satisfecit_donnees import bulletins_eligibles_de_la_classe, construire, journaliser
+
+    classe = _classe_ou_404(db, classe_id, etablissement_id)
+    _trimestre_de_la_classe(db, classe, trimestre_id)
+    eligibles = bulletins_eligibles_de_la_classe(db, classe_id, trimestre_id)
+    if not eligibles:
+        raise HTTPException(
+            404,
+            f"Aucun élève de {classe.libelle} n'a obtenu le Tableau d'honneur "
+            "pour cette période.",
+        )
+
+    feuilles = [construire(db, b, texte) for b, _e, texte in eligibles]
+    octets = generer_pdf_satisfecits(feuilles)
+    journaliser(db, etablissement_id, current_user,
+                f"Satisfecits — {classe.libelle} ({feuilles[0]['periode']}) : "
+                f"{len(feuilles)} exemplaire(s)")
+    nom = f"satisfecits_{classe.code or classe.classe_id}.pdf".replace(" ", "_")
+    return StreamingResponse(io.BytesIO(octets), media_type="application/pdf",
+                             headers={"Content-Disposition": f"attachment; filename={nom}"})
 
 
 # ════════════════════════════════════════════════════════════
@@ -2820,7 +2945,7 @@ def generer_fiche_classement_pdf(
     )
 
 
-def _build_bulletin_pdf_bytes(bulletin_id: int, db: Session):
+def _build_bulletin_pdf_bytes(bulletin_id: int, db: Session, modele: Optional[str] = None):
     """Construit le PDF d'un bulletin — logique extraite telle quelle de
     l'ancienne fonction monolithique `generer_bulletin_pdf` (Étape F).
     Réutilisée à l'identique par la route GET synchrone ci-dessous ET par
@@ -2866,8 +2991,26 @@ def _build_bulletin_pdf_bytes(bulletin_id: int, db: Session):
 
     # ── Paramètres documents ──
     settings = get_documents_settings(db, classe.etablissement_id)
-    template_key = settings.get("documents.template_bulletin", "classique")
+    template_key = modele or settings.get("documents.template_bulletin", "classique")
     tmpl = TEMPLATES_BULLETIN.get(template_key, TEMPLATES_BULLETIN["classique"])
+
+    # ── Modèle « Zénith » : une autre feuille, pas une autre couleur ──
+    # Il a son propre tracé et son propre jeu de données. On s'arrête ici :
+    # tout le code qui suit dessine le modèle d'origine, qui n'est pas
+    # touché. L'école choisit son modèle par défaut dans ses paramètres, et
+    # peut en demander un autre à l'édition (`modele=`) sans rien changer
+    # pour les autres bulletins.
+    if tmpl.get("feuille_propre") and template_key == "zenith":
+        from app.core.bulletin_zenith import generer_pdf_zenith
+        from app.core.bulletin_zenith_donnees import construire
+
+        base_publique = (settings.get("documents.url_publique")
+                         or os.environ.get("URL_PUBLIQUE", "")
+                         or "https://trxsmartschool.com")
+        donnees = construire(db, bulletin_id, base_publique)
+        titre_fichier = (trimestre.libelle if trimestre else "annuel").replace(" ", "_")
+        nom = f"bulletin_{eleve.nom}_{eleve.prenom}_{titre_fichier}.pdf".replace(" ", "_")
+        return generer_pdf_zenith(donnees), nom
 
     # Fusion Notation > Affichage Bulletins + Documents > Champs bulletin (voir
     # get_bulletin_display_flags — deux pages Paramètres pilotaient auparavant
@@ -3524,19 +3667,32 @@ def _build_bulletin_pdf_bytes(bulletin_id: int, db: Session):
 
 
 @router.get("/bulletins/{bulletin_id}/pdf")
-def generer_bulletin_pdf(bulletin_id: int, db: Session = Depends(get_db), etablissement_id: int = Depends(require_etablissement)):
+def generer_bulletin_pdf(
+    bulletin_id: int,
+    modele: Optional[str] = Query(None, description="Modèle de feuille : vide = celui de l'école, ou « zenith »"),
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+):
     """Génère le bulletin scolaire au format PDF.
 
-    Comportement observable inchangé, hormis l'isolation ajoutée au Lot 9 :
-    le bulletin doit appartenir à l'établissement appelant (avant, tout
-    bulletin_id deviné produisait le PDF complet — notes, moyennes, rang —
-    d'un élève de n'importe quelle école).
+    `modele` permet de choisir la feuille à l'édition, sans toucher au
+    réglage de l'école : la direction édite un bulletin Zénith pour une
+    classe et garde son modèle habituel pour les autres. Sans ce paramètre,
+    rien ne change — c'est le modèle enregistré dans les paramètres.
+
+    Isolation (Lot 9) : le bulletin doit appartenir à l'établissement
+    appelant (avant, tout bulletin_id deviné produisait le PDF complet —
+    notes, moyennes, rang — d'un élève de n'importe quelle école).
     """
     import io
     from fastapi.responses import StreamingResponse
 
+    from app.core.documents_settings import TEMPLATES_BULLETIN
+
     _bulletin_ou_404(db, bulletin_id, etablissement_id)
-    pdf_bytes, nom_fichier = _build_bulletin_pdf_bytes(bulletin_id, db)
+    if modele and modele not in TEMPLATES_BULLETIN:
+        raise HTTPException(400, f"Modèle de bulletin inconnu : {modele}")
+    pdf_bytes, nom_fichier = _build_bulletin_pdf_bytes(bulletin_id, db, modele)
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
