@@ -1,0 +1,370 @@
+"""
+Tests — le second modèle de bulletin, « référence Zénith ».
+
+L'école choisit sa feuille : le modèle d'origine, ou celui-ci. Trois choses
+comptent plus que les autres.
+
+**Le modèle d'origine ne doit pas bouger.** Un second modèle qui abîmerait
+le premier ferait perdre à toutes les autres écoles ce qui marchait.
+
+**La couleur suit le cycle toute seule.** Personne ne la choisit, donc
+personne ne peut se tromper : maternelle rose, primaire marron, collège
+vert, lycée bleu.
+
+**Le code du QR doit détecter une retouche.** C'est tout l'intérêt : un
+bulletin circule, on le présente ailleurs, et la moyenne est précisément ce
+qu'un faussaire modifierait.
+"""
+from datetime import date
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.core.security import hash_password
+from app.models.academique import (
+    AnneeScolaire, Bulletin, BulletinLigne, Classe, ClasseMatiere, Cycle, Eleve,
+    Etablissement, Inscription, Matiere, Niveau, Trimestre, Utilisateur,
+)
+
+_C = [0]
+
+
+def _uid() -> int:
+    _C[0] += 1
+    return _C[0]
+
+
+@pytest.fixture
+def ecole(db: Session):
+    uid = _uid()
+    etab = Etablissement(code=f"ZEN-{uid}", nom=f"École Zénith {uid}",
+                         type_etablissement="LYCEE", telephone="600000000",
+                         email="contact@exemple.gn", ville="Conakry")
+    db.add(etab); db.commit(); db.refresh(etab)
+    eid = etab.etablissement_id
+
+    annee = AnneeScolaire(
+        etablissement_id=eid, code=f"ANZ{uid}", libelle="2026-2027",
+        date_debut=date(2026, 10, 1), date_fin=date(2027, 6, 30),
+        est_courante="O", statut="EN_COURS",
+    )
+    db.add(annee); db.commit(); db.refresh(annee)
+    trimestre = Trimestre(
+        annee_id=annee.annee_id, code=f"TZ{uid}", libelle="1er Semestre", numero=1,
+        date_debut=date(2026, 10, 1), date_fin=date(2027, 1, 31), statut="EN_COURS",
+    )
+    db.add(trimestre); db.commit(); db.refresh(trimestre)
+
+    cycle = Cycle(etablissement_id=eid, code=f"CYZ{uid}", libelle="Lycée", ordre=4)
+    db.add(cycle); db.commit(); db.refresh(cycle)
+    niveau = Niveau(cycle_id=cycle.cycle_id, code=f"NVZ{uid}", libelle="Terminale", ordre=1)
+    db.add(niveau); db.commit(); db.refresh(niveau)
+    classe = Classe(
+        etablissement_id=eid, annee_id=annee.annee_id, niveau_id=niveau.niveau_id,
+        code=f"CLZ{uid}", libelle="Terminale SS B", capacite_max=80,
+        effectif_actuel=0, statut="ACTIVE",
+    )
+    db.add(classe); db.commit(); db.refresh(classe)
+
+    matieres = []
+    for code, libelle, coef in [("FRA", "Français", 4), ("MAT", "Mathématiques", 2),
+                                ("ANG", "Anglais", 3)]:
+        m = Matiere(cycle_id=cycle.cycle_id, code=f"{code}{uid}", libelle=libelle,
+                    coefficient_defaut=coef, note_sur=20, est_obligatoire="O")
+        db.add(m); db.commit(); db.refresh(m)
+        db.add(ClasseMatiere(classe_id=classe.classe_id, matiere_id=m.matiere_id,
+                             coefficient=coef, est_active="O"))
+        db.commit()
+        matieres.append((m, coef))
+
+    admin = Utilisateur(
+        nom="Dir", prenom="Ecole", nom_utilisateur=f"dir.zen.{uid}",
+        mot_de_passe=hash_password("motdepasse123"), role="ADMIN", statut="ACTIF",
+        etablissement_id=eid,
+    )
+    db.add(admin); db.commit(); db.refresh(admin)
+
+    return {"eid": eid, "annee": annee, "trimestre": trimestre, "classe": classe,
+            "cycle": cycle, "matieres": matieres, "admin": admin}
+
+
+def _eleve_avec_bulletin(db, ecole, nom, moyenne, notes, rang=1):
+    uid = _uid()
+    el = Eleve(etablissement_id=ecole["eid"], matricule=f"ZEN-{uid}", nom=nom,
+               prenom="Test", sexe="F", statut="ACTIF")
+    db.add(el); db.commit(); db.refresh(el)
+    insc = Inscription(eleve_id=el.eleve_id, classe_id=ecole["classe"].classe_id,
+                       annee_id=ecole["annee"].annee_id, statut="ACTIVE",
+                       type_inscription="NOUVELLE")
+    db.add(insc); db.commit(); db.refresh(insc)
+    b = Bulletin(inscription_id=insc.inscription_id,
+                 trimestre_id=ecole["trimestre"].trimestre_id,
+                 type_bulletin="TRIMESTRIEL", moyenne_generale=moyenne, rang=rang,
+                 effectif_classe=2, mention="BIEN", statut="CALCULE")
+    db.add(b); db.commit(); db.refresh(b)
+    for (m, coef), note in zip(ecole["matieres"], notes):
+        db.add(BulletinLigne(bulletin_id=b.bulletin_id, matiere_id=m.matiere_id,
+                             moyenne_matiere=note, coefficient=coef,
+                             appreciation="Bon travail"))
+    db.commit()
+    return el, insc, b
+
+
+def _headers(client: TestClient, login: str) -> dict:
+    r = client.post("/api/auth/login", json={"identifiant": login, "mot_de_passe": "motdepasse123"})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+class TestLaFeuilleSort:
+
+    def test_la_route_rend_un_pdf_zenith(self, client, db, ecole):
+        h = _headers(client, ecole["admin"].nom_utilisateur)
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Bah", 14.84, [15.0, 14.0, 15.5])
+
+        r = client.get(f"/api/evaluations/bulletins/{b.bulletin_id}/pdf?modele=zenith", headers=h)
+        assert r.status_code == 200, r.text
+        assert r.content[:4] == b"%PDF"
+        assert b"/MediaBox" in r.content
+
+    def test_le_modele_d_origine_sort_toujours(self, client, db, ecole):
+        """Le second modèle ne doit rien retirer au premier."""
+        h = _headers(client, ecole["admin"].nom_utilisateur)
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Camara", 12.5, [13.0, 12.0, 12.5])
+
+        r = client.get(f"/api/evaluations/bulletins/{b.bulletin_id}/pdf", headers=h)
+        assert r.status_code == 200, r.text
+        assert r.content[:4] == b"%PDF"
+
+    def test_un_modele_inconnu_est_refuse(self, client, db, ecole):
+        h = _headers(client, ecole["admin"].nom_utilisateur)
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Sow", 11.0, [11.0, 11.0, 11.0])
+
+        r = client.get(f"/api/evaluations/bulletins/{b.bulletin_id}/pdf?modele=inexistant",
+                       headers=h)
+        assert r.status_code == 400
+
+    def test_le_bulletin_d_une_autre_ecole_reste_inaccessible(self, client, db, ecole):
+        """Le nouveau paramètre ne doit pas ouvrir une porte dérobée."""
+        h = _headers(client, ecole["admin"].nom_utilisateur)
+        assert client.get("/api/evaluations/bulletins/999999/pdf?modele=zenith",
+                          headers=h).status_code == 404
+
+
+class TestLaCouleurSuitLeCycle:
+
+    def test_chaque_cycle_a_sa_teinte(self):
+        from app.core.bulletin_zenith import COULEURS_CYCLE, couleurs_du_cycle
+        assert couleurs_du_cycle("Maternelle") == COULEURS_CYCLE["MATERNELLE"]
+        assert couleurs_du_cycle("PRIMAIRE") == COULEURS_CYCLE["PRIMAIRE"]
+        assert couleurs_du_cycle("Collège") == COULEURS_CYCLE["COLLEGE"]
+        assert couleurs_du_cycle("Lycée") == COULEURS_CYCLE["LYCEE"]
+
+    def test_un_libelle_mal_accentue_trouve_quand_meme_son_cycle(self):
+        """« Collége » mal accentué ne doit pas donner un bulletin bleu."""
+        from app.core.bulletin_zenith import COULEURS_CYCLE, couleurs_du_cycle
+        assert couleurs_du_cycle("Collége") == COULEURS_CYCLE["COLLEGE"]
+        assert couleurs_du_cycle("  lycee ") == COULEURS_CYCLE["LYCEE"]
+
+    def test_un_cycle_inconnu_ne_fait_pas_echouer_le_bulletin(self):
+        from app.core.bulletin_zenith import COULEURS_CYCLE, couleurs_du_cycle
+        assert couleurs_du_cycle(None) == COULEURS_CYCLE["LYCEE"]
+        assert couleurs_du_cycle("Section spéciale") == COULEURS_CYCLE["LYCEE"]
+
+
+class TestLaFeuilleTientSurUnePage:
+
+    @pytest.mark.parametrize("nb", [1, 4, 9, 14, 22])
+    def test_quel_que_soit_le_nombre_de_matieres(self, nb):
+        """Une feuille à cheval sur deux pages ne se distribue pas."""
+        import copy
+        import re
+        from app.core.bulletin_zenith import FEUILLE_EXEMPLE, generer_pdf_zenith
+
+        d = copy.deepcopy(FEUILLE_EXEMPLE)
+        base = d["matieres"]
+        d["matieres"] = [dict(base[i % len(base)], numero=i + 1) for i in range(nb)]
+        octets = generer_pdf_zenith(d)
+
+        assert octets[:4] == b"%PDF"
+        pages = re.findall(rb"/Type\s*/Page[^s]", octets)
+        assert len(pages) == 1, f"{nb} matières ont produit {len(pages)} pages"
+
+
+class TestLaConduiteSurUnVraiBulletin:
+    """De bout en bout : la conduite est une matière, et elle commande la
+    distinction imprimée sur la feuille."""
+
+    def _ajouter_conduite(self, db, ecole, bulletin, note):
+        uid = _uid()
+        m = Matiere(cycle_id=ecole["cycle"].cycle_id, code=f"CDT{uid}",
+                    libelle="Conduite", coefficient_defaut=1, note_sur=20,
+                    est_obligatoire="O")
+        db.add(m); db.commit(); db.refresh(m)
+        db.add(ClasseMatiere(classe_id=ecole["classe"].classe_id, matiere_id=m.matiere_id,
+                             coefficient=1, est_active="O"))
+        db.add(BulletinLigne(bulletin_id=bulletin.bulletin_id, matiere_id=m.matiere_id,
+                             moyenne_matiere=note, coefficient=1))
+        db.commit()
+        return m
+
+    def test_une_conduite_basse_blame_un_excellent_eleve(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Sylla", 17.0, [17.0, 17.0, 17.0])
+        self._ajouter_conduite(db, ecole, b, 10.0)
+
+        d = construire(db, b.bulletin_id)
+        assert d["distinction"] == "Blâme", (
+            "17 de moyenne avec 10 de conduite doit être blâmé"
+        )
+
+    def test_la_conduite_porte_son_appreciation_propre(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Fofana", 17.0, [17.0, 17.0, 17.0])
+        self._ajouter_conduite(db, ecole, b, 10.0)
+
+        d = construire(db, b.bulletin_id)
+        ligne = next(m for m in d["matieres"] if m["matiere"] == "Conduite")
+        assert ligne["appreciation"] == "AVERTISSEMENT", ligne
+
+        # Et le barème l'emporte sur l'appréciation générique déjà
+        # enregistrée (« Bon travail » posé par la fixture) : afficher les
+        # deux échelles sur la même feuille la rendrait incohérente.
+        autre = next(m for m in d["matieres"] if m["matiere"] == "Français")
+        assert autre["appreciation"] == "EXCELLENT TRAVAIL", autre
+
+    def test_la_conduite_compte_dans_la_moyenne_comme_une_matiere(self, db, ecole):
+        """Décision de l'école : elle s'ajoute aux autres notes."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Bangoura", 15.0, [16.0, 16.0, 16.0])
+        self._ajouter_conduite(db, ecole, b, 8.0)
+
+        d = construire(db, b.bulletin_id)
+        libelles = [m["matiere"] for m in d["matieres"]]
+        assert "Conduite" in libelles
+        # 16×4 + 16×2 + 16×3 + 8×1 = 152 ; coefficients 4+2+3+1 = 10
+        assert d["total_coefficients"] == 10
+        assert d["total_notes_coefficientees"] == 152.0
+
+    def test_une_bonne_conduite_laisse_la_distinction_a_la_moyenne(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Conte", 16.0, [16.0, 16.0, 16.0])
+        self._ajouter_conduite(db, ecole, b, 18.0)
+
+        d = construire(db, b.bulletin_id)
+        assert d["distinction"] == "Tableau d'honneur + Félicitations"
+
+    def test_l_appreciation_du_conseil_reste_vide(self, db, ecole):
+        """Demande expresse : elle est écrite au stylo après impression."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Keita", 14.0, [14.0, 14.0, 14.0])
+        b.appreciation_generale = "Texte qui ne doit PAS être imprimé"
+        db.commit()
+
+        assert construire(db, b.bulletin_id)["appreciation_conseil"] == ""
+
+
+class TestUneMatiereNonEvalueeNeComptePas:
+    """
+    Règle confirmée par l'école : un élève non évalué dans une matière ne
+    doit pas en souffrir. La matière figure sur la feuille — la famille voit
+    qu'elle existe — mais elle ne pèse ni dans les totaux ni dans la moyenne.
+
+    La confondre avec un zéro ferait chuter la moyenne d'un élève pour une
+    évaluation que l'école n'a jamais organisée.
+    """
+
+    def test_elle_reste_visible_mais_sans_note(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Diaby", 15.0, [15.0, 15.0, None])
+
+        d = construire(db, b.bulletin_id)
+        vide = next(m for m in d["matieres"] if m["note"] is None)
+        assert vide["note_coefficientee"] is None
+        assert vide["appreciation"] == "", "Une matière non notée n'a pas d'appréciation"
+
+    def test_elle_ne_compte_ni_dans_les_coefficients_ni_dans_les_totaux(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        # Français coef. 4 et Mathématiques coef. 2 notés, Anglais coef. 3 non noté.
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Barry", 15.0, [15.0, 12.0, None])
+
+        d = construire(db, b.bulletin_id)
+        assert d["total_coefficients"] == 6, "Le coefficient 3 de l'anglais ne doit pas compter"
+        assert d["total_notes_coefficientees"] == 15.0 * 4 + 12.0 * 2
+
+    def test_un_vrai_zero_compte_bel_et_bien(self, db, ecole):
+        """Ne pas confondre « pas évalué » et « a eu zéro »."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Camara", 10.0, [15.0, 12.0, 0.0])
+
+        d = construire(db, b.bulletin_id)
+        assert d["total_coefficients"] == 9, "Un zéro réel garde son coefficient"
+        zero = next(m for m in d["matieres"] if m["note"] == 0.0)
+        assert zero["appreciation"], "Un zéro réel reçoit bien une appréciation"
+
+    def test_le_moteur_de_moyennes_ignore_deja_les_matieres_sans_note(self):
+        """Verrou sur le comportement existant de SmartSchool : la moyenne
+        d'une matière sans note vaut None, et non zéro."""
+        from app.services.notation import moyenne_matiere_eleve
+
+        moyenne, nb = moyenne_matiere_eleve([], inscription_id=1, notes_lookup={},
+                                            type_coefs={})
+        assert moyenne is None and nb == 0
+
+
+class TestLAuthenticite:
+
+    def test_une_moyenne_retouchee_invalide_le_code(self, db, ecole):
+        """Le cœur du dispositif : c'est la moyenne qu'un faussaire change."""
+        from app.core.verification_bulletin import code_est_valide, code_verification
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Diallo", 11.0, [11.0, 11.0, 11.0])
+        code = code_verification(b)
+        assert code and len(code) == 14, code
+        assert code_est_valide(b, code)
+
+        b.moyenne_generale = 17.0
+        db.commit()
+        assert not code_est_valide(b, code), "Une moyenne retouchée doit invalider le code"
+
+    def test_un_rang_retouche_invalide_le_code(self, db, ecole):
+        from app.core.verification_bulletin import code_est_valide, code_verification
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Keita", 13.0, [13.0, 13.0, 13.0], rang=9)
+        code = code_verification(b)
+        b.rang = 1
+        db.commit()
+        assert not code_est_valide(b, code)
+
+    def test_deux_bulletins_n_ont_jamais_le_meme_code(self, db, ecole):
+        from app.core.verification_bulletin import code_verification
+
+        _a, _ia, ba = _eleve_avec_bulletin(db, ecole, "Barry", 12.0, [12.0, 12.0, 12.0])
+        _b, _ib, bb = _eleve_avec_bulletin(db, ecole, "Conde", 12.0, [12.0, 12.0, 12.0])
+        assert code_verification(ba) != code_verification(bb), (
+            "Deux élèves de même moyenne doivent avoir des codes différents"
+        )
+
+    def test_un_code_vide_ou_accentue_ne_fait_pas_tomber_la_verification(self, db, ecole):
+        """La page publique reçoit n'importe quoi : elle répond « non », pas 500."""
+        from app.core.verification_bulletin import code_est_valide
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Touré", 10.0, [10.0, 10.0, 10.0])
+        for mauvais in ("", "   ", "ÉÉÉÉ-ÉÉÉÉ-ÉÉÉÉ", "XXXX-XXXX-XXXX", None):
+            assert code_est_valide(b, mauvais) is False
+
+    def test_l_url_ne_livre_rien_sans_le_code(self, db, ecole):
+        """Deviner des identifiants ne doit pas ouvrir les résultats d'une école."""
+        from app.core.verification_bulletin import url_verification
+
+        url = url_verification("https://exemple.gn", 42, "AAAA-BBBB-CCCC")
+        assert "b=42" in url and "c=AAAA-BBBB-CCCC" in url

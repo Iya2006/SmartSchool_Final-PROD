@@ -116,6 +116,24 @@ def dessiner_filigrane(pdf, largeur: float, hauteur: float, settings: dict):
 # TEMPLATES BULLETIN (couleurs et styles par modèle)
 # ============================================================================
 TEMPLATES_BULLETIN = {
+    # « Zénith » n'est pas une variante de couleurs du bulletin ci-dessous,
+    # c'est une autre feuille : rang par matière, note coefficientée,
+    # émargement de l'enseignant, bloc « Analyses générales ». Son tracé vit
+    # dans app/core/bulletin_zenith.py, et sa couleur suit le cycle de la
+    # classe — l'école n'a rien à régler.
+    "zenith": {
+        "nom": "Zénith",
+        "description": "Feuille complète : rang par matière, analyses générales, couleur selon le cycle",
+        "feuille_propre": True,
+        "couleur_primaire": (0.08, 0.21, 0.42),
+        "couleur_secondaire": (0.75, 0.88, 0.97),
+        "couleur_ligne": (0.08, 0.21, 0.42),
+        "police_titre": "Helvetica-Bold",
+        "police_corps": "Helvetica",
+        "taille_titre": 16,
+        "taille_entete_tableau": 8,
+        "taille_corps_tableau": 8,
+    },
     "classique": {
         "nom": "Classique",
         "description": "Style traditionnel sobre",
