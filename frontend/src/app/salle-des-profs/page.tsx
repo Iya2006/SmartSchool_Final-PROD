@@ -75,16 +75,52 @@ export default function SalleDesProfsPage() {
     const [searchEns, setSearchEns] = useState('');
 
     const loadData = useCallback(async () => {
-        try {
-            const [statsRes, classesRes, ensRes] = await Promise.all([
-                api.get(`/api/enseignants/salle-des-profs/stats?annee_id=${anneeId}`),
-                api.get(`/api/enseignants/salle-des-profs/classes-matieres?etablissement_id=${etablissementId}&annee_id=${anneeId}`),
-                api.get(`/api/enseignants?etablissement_id=${etablissementId}&skip=0&limit=200`),
-            ]);
-            setStats(statsRes.data);
-            setClassesData(classesRes.data);
-            setEnseignants(ensRes.data);
-        } catch (e) { console.error(e); } finally { setLoading(false); }
+        // Tant que l'école et l'année ne sont pas connues, on n'appelle rien :
+        // l'URL partirait avec « annee_id=undefined », le serveur refuserait,
+        // et l'écran resterait vide sans que personne sache pourquoi.
+        //
+        // On arrête aussi l'indicateur de chargement, et on le dit : un
+        // administrateur de la plateforme qui n'a pas encore choisi son école
+        // tournerait sinon devant une roue qui ne s'arrête jamais.
+        if (!etablissementId || !anneeId) {
+            setLoading(false);
+            setErrorMsg(
+                "Aucune école ou aucune année scolaire active. Reconnectez-vous et "
+                + "choisissez l'école avant d'ouvrir la salle des profs."
+            );
+            return;
+        }
+
+        setLoading(true);
+        setErrorMsg(null);
+        // `allSettled` et non `all` : les trois panneaux sont indépendants, et
+        // un seul appel en échec ne doit pas emporter les deux autres. La
+        // liste des classes — le cœur de l'écran — s'affichait blanche parce
+        // qu'un compteur de statistiques avait échoué à côté.
+        const [statsRes, classesRes, ensRes] = await Promise.allSettled([
+            api.get(`/api/enseignants/salle-des-profs/stats?annee_id=${anneeId}`),
+            api.get(`/api/enseignants/salle-des-profs/classes-matieres?etablissement_id=${etablissementId}&annee_id=${anneeId}`),
+            api.get(`/api/enseignants?etablissement_id=${etablissementId}&skip=0&limit=200`),
+        ]);
+
+        if (statsRes.status === 'fulfilled') setStats(statsRes.value.data);
+        if (classesRes.status === 'fulfilled') setClassesData(classesRes.value.data || []);
+        if (ensRes.status === 'fulfilled') setEnseignants(ensRes.value.data || []);
+
+        // Et on le DIT. Une page muette envoie l'école chercher la panne du
+        // mauvais côté — elle croit que ses classes ont disparu.
+        const manquant: string[] = [];
+        if (statsRes.status === 'rejected') manquant.push('les statistiques');
+        if (classesRes.status === 'rejected') manquant.push('la liste des classes');
+        if (ensRes.status === 'rejected') manquant.push('la liste des enseignants');
+        if (manquant.length) {
+            console.error('[salle des profs]', { statsRes, classesRes, ensRes });
+            setErrorMsg(
+                `Impossible de charger ${manquant.join(' et ')}. Réessayez dans un instant — `
+                + 'le reste de la page fonctionne.'
+            );
+        }
+        setLoading(false);
     }, [etablissementId, anneeId]);
 
     useEffect(() => { loadData(); }, [loadData]);
