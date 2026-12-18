@@ -82,7 +82,12 @@ def _ecole(db: Session):
                      sexe="M", telephone=f"96100{uid:04d}",
                      mot_de_passe=hash_password("x"), statut="ACTIF")
     db.add(ens); db.commit(); db.refresh(ens)
-    te = TypeEvaluation(etablissement_id=eid, code="COMPO", libelle="Composition",
+    # Code UNIQUE, et non « COMPO ». `test_lot9_correctifs_defauts_ecole1.py`
+    # cherche le type d'évaluation par `code == "COMPO"` SANS filtrer par
+    # établissement : il ramasse le premier de toute la base de test. Ce
+    # fichier passant avant lui dans l'ordre alphabétique, un COMPO créé ici
+    # lui était servi à la place du sien, et son test d'isolation échouait.
+    te = TypeEvaluation(etablissement_id=eid, code=f"CMP{uid}", libelle="Composition",
                         coefficient=2, statut="ACTIF")
     db.add(te); db.commit(); db.refresh(te)
 
