@@ -2372,6 +2372,75 @@ def changer_statut_evaluation(evaluation_id: int, data: dict, db: Session = Depe
     return {"message": f"Évaluation passée en {statut}", "evaluation_id": evaluation_id, "statut": statut}
 
 
+@router.put("/classe/{classe_id}/evaluations/centraliser-tout")
+def centraliser_evaluations_classe(
+    classe_id: int,
+    trimestre_id: int = Query(..., description="Période à valider"),
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+):
+    """Valide d'un coup toutes les évaluations d'une classe pour une période.
+
+    Demande de la direction : valider matière par matière sur une classe de
+    douze matières revenait à cliquer douze fois en sachant d'avance qu'on
+    allait tout valider — et il suffisait d'en oublier une pour qu'elle
+    disparaisse des moyennes sans que personne ne s'en aperçoive.
+
+    Ce que la validation change : seules les évaluations CENTRALISEE entrent
+    dans le calcul des moyennes. Valider toute la classe revient donc à faire
+    compter toutes les notes de tous les élèves, en un geste.
+
+    Ce qu'elle ne change pas :
+      * une évaluation ANNULEE reste annulée — l'annuler était une décision,
+        pas un oubli ;
+      * une évaluation sans aucune note n'est pas validée. La centraliser
+        ferait compter une matière où personne n'a été évalué, et tirerait
+        toutes les moyennes de la classe vers le bas. Elle est signalée en
+        retour, nommément, pour que la direction sache quoi aller chercher.
+    """
+    classe = _classe_ou_404(db, classe_id, etablissement_id)
+    verifier_annee_modifiable(db, classe.annee_id)
+    periode = _periode_ou_404(db, trimestre_id, etablissement_id)
+
+    if periode.statut == "CLOTURE":
+        raise HTTPException(400, f"{periode.libelle} est clôturé — modification impossible.")
+
+    evaluations = db.query(Evaluation).filter(
+        Evaluation.classe_id == classe_id,
+        Evaluation.trimestre_id == trimestre_id,
+        Evaluation.statut.notin_(["CENTRALISEE", "ANNULEE"]),
+    ).all()
+
+    validees, sans_notes = 0, []
+    for ev in evaluations:
+        nb = db.query(Note).filter(
+            Note.evaluation_id == ev.evaluation_id,
+            Note.valeur.isnot(None),
+        ).count()
+        if nb == 0:
+            sans_notes.append(ev.libelle)
+            continue
+        ev.statut = "CENTRALISEE"
+        validees += 1
+
+    db.commit()
+
+    if validees:
+        message = f"✅ {validees} évaluation(s) validée(s) — toutes les notes comptent désormais"
+    elif sans_notes:
+        message = "Aucune évaluation validée : aucune note saisie."
+    else:
+        message = "Rien à valider — tout est déjà validé pour cette période."
+
+    return {
+        "message": message,
+        "classe_id": classe_id,
+        "trimestre_id": trimestre_id,
+        "validees": validees,
+        "ignorees_sans_notes": sans_notes,
+    }
+
+
 @router.put("/{evaluation_id}/notes/batch-update")
 def admin_update_notes_batch(evaluation_id: int, data: AdminBatchNotesUpdate, db: Session = Depends(get_db), etablissement_id: int = Depends(require_etablissement)):
     """Admin: modifier des notes en batch sur une évaluation."""

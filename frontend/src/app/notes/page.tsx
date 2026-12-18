@@ -80,6 +80,7 @@ export default function CentralisationNotesPage() {
     const [stats, setStats] = useState({ total_evaluations: 0, centralisees: 0, non_centralisees: 0, taux_centralisation: 0 });
     const [loading, setLoading] = useState(false);
     const [calculating, setCalculating] = useState(false);
+    const [validating, setValidating] = useState(false);
     // Avancement d'une tâche mise en file (« en file d'attente… » / « en cours… »)
     const [etatTache, setEtatTache] = useState('');
     const [viewMode, setViewMode] = useState<'overview' | 'detail'>('overview');
@@ -287,6 +288,43 @@ export default function CentralisationNotesPage() {
         }
         setEtatTache('');
         setCalculating(false);
+    };
+
+    // Valider toutes les notes de la classe en un geste.
+    //
+    // « Dès qu'il valide, que ce soit pour toutes les notes pour tous les
+    // élèves. » Valider une épreuve la fait compter dans les moyennes ; le
+    // faire matière par matière sur une classe de douze matières, c'est douze
+    // clics et une occasion d'en oublier une — une épreuve non validée ne
+    // proteste pas, elle ne compte simplement pas.
+    const handleValiderToutesLesNotes = async () => {
+        if (!selectedClasse || !selectedTrimestre) return;
+        const periode = trimestres.find((t: any) => t.trimestre_id === selectedTrimestre)?.libelle
+            || 'cette période';
+        if (!confirm(
+            `Valider toutes les notes de ${classeData?.classe.libelle || 'la classe'} pour ${periode} ?\n\n`
+            + 'Toutes les épreuves saisies compteront alors dans les moyennes, '
+            + 'pour tous les élèves.'
+        )) return;
+
+        setValidating(true);
+        try {
+            const res = await api.put(
+                `/api/evaluations/classe/${selectedClasse}/evaluations/centraliser-tout`
+                + `?trimestre_id=${selectedTrimestre}`, {});
+            const ignorees: string[] = res.data?.ignorees_sans_notes || [];
+            setSuccessMsg(
+                res.data?.message
+                + (ignorees.length
+                    ? ` — laissée(s) de côté faute de notes saisies : ${ignorees.join(', ')}`
+                    : '')
+            );
+            setTimeout(() => setSuccessMsg(''), 8000);
+            await loadClasseDetail();
+        } catch (e: any) {
+            alert(e?.response?.data?.detail || e.message);
+        }
+        setValidating(false);
     };
 
     // Sessions déjà créées pour la classe/période sélectionnée
@@ -973,6 +1011,19 @@ export default function CentralisationNotesPage() {
                             <button onClick={() => imprimerClassement(apercuEvaluationIds || undefined)}
                                 style={{ padding: '10px 20px', borderRadius: '12px', border: '1.5px solid #059669', background: 'white', fontSize: '14px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', color: '#059669' }}>
                                 <FileText size={16} /> Fiche de classement
+                            </button>
+                            {/* Validation en lot : elle précède le calcul, puisque
+                                seules les épreuves validées entrent dans les
+                                moyennes. Sans compteur affiché — la vignette
+                                « En attente » porte sur toute l'école, pas sur
+                                cette classe, et afficher son nombre ici
+                                mentirait. C'est le serveur qui dit, après coup,
+                                combien d'épreuves ont été validées. */}
+                            <button onClick={handleValiderToutesLesNotes} disabled={validating}
+                                title="Fait compter toutes les notes saisies de cette classe, pour tous les élèves"
+                                style={{ padding: '10px 20px', borderRadius: '12px', border: '1.5px solid #059669', background: '#ecfdf5', fontSize: '14px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', color: '#047857' }}>
+                                <CheckCircle2 size={16} />
+                                {validating ? 'Validation...' : 'Valider toutes les notes'}
                             </button>
                             <button onClick={handleCalculerMoyennes} disabled={calculating}
                                 style={{ padding: '10px 24px', borderRadius: '12px', border: 'none', background: 'linear-gradient(135deg, #6366f1, #8b5cf6)', color: 'white', fontSize: '14px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 4px 15px rgba(99,102,241,0.3)' }}>
