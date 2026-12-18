@@ -61,6 +61,7 @@ export const ROUTES_APPLICATION: readonly string[] = [
     '/notes',
     '/parametres',
     '/parametres/apparence',
+    '/parametres/baremes',
     '/parametres/calendrier',
     '/parametres/cartes',
     '/parametres/documents',

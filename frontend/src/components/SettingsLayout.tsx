@@ -4,8 +4,8 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { 
-    Settings, Building, Palette, CreditCard, Calendar, FileText, 
-    Shield, Bell, Clock, Database, ArrowLeft
+    Settings, Building, Palette, CreditCard, Calendar, FileText,
+    Shield, Bell, Clock, Database, ArrowLeft, Award
 } from 'lucide-react';
 import styles from './SettingsLayout.module.css';
 
@@ -14,6 +14,7 @@ const SIDEBAR_LINKS = [
     { id: 'apparence', title: "Apparence", icon: Palette, href: '/parametres/apparence' },
     { id: 'cartes', title: "Cartes Scolaires", icon: Settings, href: '/parametres/cartes' },
     { id: 'notation', title: "Notation", icon: Settings, href: '/parametres/notation' },
+    { id: 'baremes', title: "Barèmes Zénith", icon: Award, href: '/parametres/baremes' },
     { id: 'finance', title: "Finance", icon: CreditCard, href: '/parametres/finance' },
     { id: 'calendrier', title: "Calendrier", icon: Calendar, href: '/parametres/calendrier' },
     { id: 'documents', title: "Documents", icon: FileText, href: '/parametres/documents' },

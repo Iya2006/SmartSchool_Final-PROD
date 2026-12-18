@@ -278,6 +278,34 @@ def _lire_parametre(db: Session, etablissement_id: int, categorie: str, cle: str
     return param.valeur if param else None
 
 
+def _ecrire_parametre(db: Session, etablissement_id: int, categorie: str, cle: str,
+                      valeur: str, type_valeur: str = "TEXT") -> None:
+    """Pose ou remplace un paramètre. Ne valide RIEN et ne commit pas.
+
+    La recherche porte sur (établissement, catégorie, clé) — pas sur la clé
+    seule : deux catégories peuvent légitimement porter la même clé, et
+    écraser celle d'une autre catégorie passerait inaperçu jusqu'au jour où le
+    réglage correspondant cesse d'être respecté.
+
+    L'appelant commit, pour qu'une série de paramètres qui n'ont de sens
+    qu'ensemble — un barème et son verrou de conduite — soit écrite d'un bloc
+    ou pas du tout.
+    """
+    param = db.query(ParametreEtablissement).filter(
+        ParametreEtablissement.etablissement_id == etablissement_id,
+        ParametreEtablissement.categorie == categorie,
+        ParametreEtablissement.cle == cle,
+    ).first()
+    if param:
+        param.valeur = valeur
+        param.type_valeur = type_valeur
+    else:
+        db.add(ParametreEtablissement(
+            etablissement_id=etablissement_id, categorie=categorie,
+            cle=cle, valeur=valeur, type_valeur=type_valeur,
+        ))
+
+
 def _creer_trimestres_auto(db: Session, annee: AnneeScolaire) -> int:
     """
     Crée automatiquement les périodes d'une année scolaire tout juste créée,
@@ -952,3 +980,211 @@ def update_parametres(
             db.add(new_param)
     db.commit()
     return {"message": "Paramètres mis à jour avec succès"}
+
+
+# ============================================================================
+# BARÈMES DU BULLETIN « FORMAT ZÉNITH »
+# ============================================================================
+# Les tranches qui décident de l'appréciation d'une matière, de celle de la
+# conduite et de la distinction imprimée sur la feuille. Jusqu'ici elles
+# n'étaient modifiables qu'en base.
+#
+# POURQUOI CES ROUTES PLUTÔT QUE `PUT /settings`
+# ----------------------------------------------
+# `PUT /settings` écrit n'importe quelle valeur sans la relire. Un barème
+# comporté un trou — rien entre 13,00 et 13,50 par exemple — serait accepté
+# sans un mot, et le jour de la distribution une partie des élèves sortirait
+# avec une case d'appréciation vide et aucune distinction. Personne ne
+# saurait pourquoi. Ces routes refusent un barème incohérent AVANT de
+# l'enregistrer, et disent en français ce qui cloche.
+
+CYCLES_BAREME = ("maternelle", "primaire", "college", "lycee")
+
+
+class TrancheBareme(BaseModel):
+    """Une tranche du barème. Les bornes sont explicites : une moyenne tombe
+    exactement dessus plus souvent qu'on ne croit, et selon l'inclusivité
+    l'élève passe d'une appréciation à l'autre."""
+    min: Optional[float] = None
+    max: Optional[float] = None
+    min_inclus: bool = False
+    max_inclus: bool = True
+    appreciation: str = ""
+    conduite: str = ""
+    distinction: str = ""
+
+
+class BaremeCycle(BaseModel):
+    tranches: List[TrancheBareme]
+    seuil_conduite: Optional[float] = None
+    comparateur_conduite: Optional[str] = None
+    sanction_conduite: Optional[str] = None
+
+
+def _cycle_bareme_valide(cycle: str) -> str:
+    c = (cycle or "").strip().lower()
+    if c not in CYCLES_BAREME:
+        raise HTTPException(
+            400, f"Cycle inconnu. Valeurs acceptées : {', '.join(CYCLES_BAREME)}")
+    return c
+
+
+@router.get("/baremes-zenith")
+def lire_baremes_zenith(
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+):
+    """Les barèmes des quatre cycles, tels que cette école les applique.
+
+    Chaque cycle indique s'il tourne encore sur le barème Zénith préchargé
+    (`personnalise: false`) ou sur un barème que l'école a réécrit. La
+    distinction compte : une direction doit savoir si elle regarde ses propres
+    règles ou celles livrées avec le logiciel.
+    """
+    from app.core.zenith_baremes import (
+        CLE_BAREME, CLE_MATIERE_CONDUITE, COMPARATEURS, LIBELLES_CONDUITE_DEFAUT,
+        charger_bareme, charger_verrou_conduite, verifier_coherence,
+    )
+
+    cycles = {}
+    for cycle in CYCLES_BAREME:
+        enregistre = db.query(ParametreEtablissement).filter(
+            ParametreEtablissement.etablissement_id == etablissement_id,
+            ParametreEtablissement.categorie == "NOTATION",
+            ParametreEtablissement.cle == CLE_BAREME.format(cycle=cycle),
+        ).first()
+        tranches = charger_bareme(db, etablissement_id, cycle)
+        verrou = charger_verrou_conduite(db, etablissement_id, cycle)
+        cycles[cycle] = {
+            "tranches": tranches,
+            "seuil_conduite": verrou["seuil"],
+            "comparateur_conduite": verrou["comparateur"],
+            "sanction_conduite": verrou["sanction"],
+            "personnalise": bool(enregistre and enregistre.valeur),
+            "echelle": 10 if cycle in ("maternelle", "primaire") else 20,
+            # Même un barème déjà en base peut être incohérent (saisi avant ce
+            # contrôle, ou modifié directement). On le signale à l'ouverture
+            # plutôt que d'attendre la prochaine sauvegarde.
+            "anomalies": verifier_coherence(tranches),
+        }
+
+    matiere = db.query(ParametreEtablissement).filter(
+        ParametreEtablissement.etablissement_id == etablissement_id,
+        ParametreEtablissement.categorie == "NOTATION",
+        ParametreEtablissement.cle == CLE_MATIERE_CONDUITE,
+    ).first()
+
+    return {
+        "cycles": cycles,
+        "matiere_conduite": (matiere.valeur if matiere else "") or "",
+        "matiere_conduite_defaut": list(LIBELLES_CONDUITE_DEFAUT),
+        "comparateurs": sorted(COMPARATEURS.keys()),
+    }
+
+
+@router.put("/baremes-zenith/{cycle}", dependencies=[Depends(_require_admin)])
+def enregistrer_bareme_zenith(
+    cycle: str,
+    data: BaremeCycle,
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+):
+    """Enregistre le barème d'un cycle, après l'avoir relu.
+
+    Refusé si les tranches laissent un trou, se chevauchent, partagent une
+    borne ou n'ont pas de dernière tranche ouverte vers le haut. Chacune de
+    ces anomalies produirait des bulletins muets sur une partie des élèves —
+    et seulement sur ceux dont la moyenne tombe au mauvais endroit, ce qui est
+    le plus difficile à remarquer.
+    """
+    import json
+
+    from app.core.zenith_baremes import (
+        CLE_BAREME, CLE_COMPARATEUR_CONDUITE, CLE_SANCTION_CONDUITE,
+        CLE_SEUIL_CONDUITE, COMPARATEURS, verifier_coherence,
+    )
+
+    cycle = _cycle_bareme_valide(cycle)
+    tranches = [t.model_dump() for t in data.tranches]
+
+    anomalies = verifier_coherence(tranches)
+    if anomalies:
+        raise HTTPException(400, {
+            "message": "Barème refusé : il laisserait des élèves sans appréciation.",
+            "anomalies": anomalies,
+        })
+
+    if data.comparateur_conduite is not None and data.comparateur_conduite not in COMPARATEURS:
+        raise HTTPException(
+            400, f"Comparateur inconnu. Valeurs acceptées : {', '.join(sorted(COMPARATEURS))}")
+
+    a_ecrire = {CLE_BAREME.format(cycle=cycle): json.dumps(tranches, ensure_ascii=False)}
+    if data.seuil_conduite is not None:
+        a_ecrire[CLE_SEUIL_CONDUITE.format(cycle=cycle)] = str(data.seuil_conduite)
+    if data.comparateur_conduite is not None:
+        a_ecrire[CLE_COMPARATEUR_CONDUITE.format(cycle=cycle)] = data.comparateur_conduite
+    if data.sanction_conduite is not None:
+        a_ecrire[CLE_SANCTION_CONDUITE.format(cycle=cycle)] = data.sanction_conduite.strip()
+
+    for cle, valeur in a_ecrire.items():
+        _ecrire_parametre(db, etablissement_id, "NOTATION", cle, valeur,
+                          "JSON" if cle.startswith("zenith.bareme.") else "TEXT")
+    db.commit()
+
+    return {"message": f"Barème du cycle {cycle} enregistré.", "cycle": cycle,
+            "tranches": len(tranches)}
+
+
+@router.delete("/baremes-zenith/{cycle}", dependencies=[Depends(_require_admin)])
+def reinitialiser_bareme_zenith(
+    cycle: str,
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+):
+    """Revient au barème Zénith préchargé pour ce cycle.
+
+    On SUPPRIME le paramètre au lieu d'y réécrire le défaut : le barème livré
+    peut évoluer, et une école revenue au défaut doit suivre cette évolution
+    plutôt que de rester figée sur une copie du jour où elle a cliqué.
+    Le verrou de conduite est remis au défaut par le même geste.
+    """
+    from app.core.zenith_baremes import (
+        CLE_BAREME, CLE_COMPARATEUR_CONDUITE, CLE_SANCTION_CONDUITE, CLE_SEUIL_CONDUITE,
+    )
+
+    cycle = _cycle_bareme_valide(cycle)
+    cles = [
+        CLE_BAREME.format(cycle=cycle),
+        CLE_SEUIL_CONDUITE.format(cycle=cycle),
+        CLE_COMPARATEUR_CONDUITE.format(cycle=cycle),
+        CLE_SANCTION_CONDUITE.format(cycle=cycle),
+    ]
+    efface = db.query(ParametreEtablissement).filter(
+        ParametreEtablissement.etablissement_id == etablissement_id,
+        ParametreEtablissement.categorie == "NOTATION",
+        ParametreEtablissement.cle.in_(cles),
+    ).delete(synchronize_session=False)
+    db.commit()
+
+    return {"message": f"Cycle {cycle} revenu au barème Zénith.", "cycle": cycle,
+            "parametres_effaces": efface}
+
+
+@router.put("/baremes-zenith/conduite/matiere", dependencies=[Depends(_require_admin)])
+def enregistrer_matiere_conduite(
+    data: dict = Body(...),
+    db: Session = Depends(get_db),
+    etablissement_id: int = Depends(require_etablissement),
+):
+    """Le ou les noms sous lesquels l'école appelle sa matière de conduite.
+
+    C'est elle qui commande la distinction. Mal reconnue, le verrou ne se
+    déclenche jamais — et il ne proteste pas : les bulletins sortent quand
+    même, avec un Tableau d'honneur sur un élève qui méritait un blâme.
+    """
+    from app.core.zenith_baremes import CLE_MATIERE_CONDUITE
+
+    valeur = str(data.get("matiere") or "").strip()
+    _ecrire_parametre(db, etablissement_id, "NOTATION", CLE_MATIERE_CONDUITE, valeur, "TEXT")
+    db.commit()
+    return {"message": "Matière de conduite enregistrée.", "matiere": valeur}

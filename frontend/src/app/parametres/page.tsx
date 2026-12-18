@@ -4,8 +4,8 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
 import { 
-    Settings, Building, Palette, CreditCard, Calendar, FileText, 
-    Shield, Bell, Clock, Database, ChevronRight
+    Settings, Building, Palette, CreditCard, Calendar, FileText,
+    Shield, Bell, Clock, Database, ChevronRight, Award
 } from 'lucide-react';
 import styles from './Parametres.module.css';
 
@@ -46,9 +46,18 @@ const SECTIONS = [
         bgIcon: 'bg-amber-100 text-amber-600',
         href: '/parametres/notation' 
     },
-    { 
-        id: 'finance', 
-        title: "Finance & Comptabilité", 
+    {
+        id: 'baremes',
+        title: "Barèmes du bulletin Zénith",
+        desc: "Appréciations, distinctions et verrou de conduite, par cycle.",
+        icon: Award,
+        color: 'from-emerald-500 to-teal-400',
+        bgIcon: 'bg-emerald-100 text-emerald-600',
+        href: '/parametres/baremes'
+    },
+    {
+        id: 'finance',
+        title: "Finance & Comptabilité",
         desc: "Devise, pénalités, reçus et réductions.",
         icon: CreditCard, 
         color: 'from-emerald-500 to-teal-400', 
