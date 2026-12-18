@@ -89,7 +89,12 @@ class Scenario:
         for i in range(2):
             euid = _uid()
             eleve = Eleve(
-                etablissement_id=self.etab.etablissement_id, matricule=f"ELV-{euid}",
+                # Préfixe PROPRE À CE FICHIER. « ELV- » était aussi celui de
+                # `test_eleves_liste_par_annee.py`, et chaque fichier compte ses
+                # élèves à partir de 1 : les deux produisaient « ELV-1 », « ELV-2 »…
+                # sur la même base de test, et le second à s'exécuter heurtait la
+                # contrainte d'unicité du matricule. Chaque fichier son préfixe.
+                etablissement_id=self.etab.etablissement_id, matricule=f"ERE-{euid}",
                 nom=f"Diallo{i}", prenom="Aissatou", sexe="F", date_naissance=date(2014, 1, 1),
                 statut="ACTIF",
             )
