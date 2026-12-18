@@ -197,6 +197,46 @@ def _majuscules(texte):
     return texte.upper() if isinstance(texte, str) else texte
 
 
+def _traduire(texte, de, vers):
+    """`translate()` de PostgreSQL, que SQLite ne connaît pas.
+
+    Remplace caractère par caractère : `translate('Traoré', 'é', 'e')` rend
+    « Traore ». Mêmes règles que PostgreSQL — un caractère de `de` sans
+    correspondant dans `vers` est SUPPRIMÉ, pas conservé.
+
+    POURQUOI CETTE FONCTION EXISTE
+    ------------------------------
+    La recherche sans accent (app/core/recherche.py) empilait 27 `replace()`
+    imbriqués par colonne, sur cinq colonnes : 135 appels dans une seule
+    clause WHERE. SQLite refusait carrément la requête (« parser stack
+    overflow ») et PostgreSQL l'exécutait en évaluant 135 opérations de
+    chaîne sur chaque ligne du join. Un seul `translate()` fait le même
+    travail des deux côtés.
+    """
+    if not isinstance(texte, str):
+        return texte
+    de = de or ""
+    vers = vers or ""
+    table = {ord(c): (vers[i] if i < len(vers) else None) for i, c in enumerate(de)}
+    return texte.translate(table)
+
+
+def enregistrer_fonctions_portables(connexion_dbapi) -> None:
+    """Pose sur une connexion SQLite les fonctions que PostgreSQL offre déjà.
+
+    Appelée pour un poste hors-ligne ET pour la base des tests : sans elle, la
+    base de test ne se comporte pas comme la production, et un défaut ne se
+    découvre qu'une fois en ligne.
+    """
+    # Comme PostgreSQL : lower() et upper() traitent toutes les lettres. Celles
+    # de SQLite ne connaissent que l'ASCII — lower('TRAORÉ') y vaut 'traorÉ' —
+    # et la recherche sans accents ratait, sur un poste seulement, les noms
+    # saisis en majuscules accentuées.
+    connexion_dbapi.create_function("lower", 1, _minuscules, deterministic=True)
+    connexion_dbapi.create_function("upper", 1, _majuscules, deterministic=True)
+    connexion_dbapi.create_function("translate", 3, _traduire, deterministic=True)
+
+
 # ── L'ordre alphabétique d'un poste, identique à celui du cloud ────────────
 # PostgreSQL (en ligne, collation en_US.UTF-8) trie selon la langue :
 # « Éducation physique » avec les E, « Aïcha » avant « Aissata ». SQLite (poste)
@@ -282,12 +322,7 @@ def regler_sqlite(moteur) -> None:
 
 def _reglages_sqlite(connexion_dbapi, _enregistrement):
     """Réglages de chaque connexion SQLite, en clair ou chiffrée."""
-    # Comme PostgreSQL : lower() et upper() traitent toutes les lettres. Celles
-    # de SQLite ne connaissent que l'ASCII — lower('TRAORÉ') y vaut 'traorÉ' —
-    # et la recherche sans accents (app/core/recherche.py) ratait, sur un poste
-    # seulement, les noms saisis en majuscules accentuées.
-    connexion_dbapi.create_function("lower", 1, _minuscules, deterministic=True)
-    connexion_dbapi.create_function("upper", 1, _majuscules, deterministic=True)
+    enregistrer_fonctions_portables(connexion_dbapi)
     connexion_dbapi.create_collation(COLLATION_ALPHABETIQUE, _comparer_alphabetiquement)
     curseur = connexion_dbapi.cursor()
     # LIKE distingue majuscules et minuscules, comme sous PostgreSQL (ILIKE,

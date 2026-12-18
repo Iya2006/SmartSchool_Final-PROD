@@ -23,11 +23,11 @@ os.environ["RATELIMIT_ENABLED"] = "0"
 
 # ── 2. Maintenant on peut importer en toute sécurité ──────────────────────
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.core.database import Base, get_db
+from app.core.database import Base, enregistrer_fonctions_portables, get_db
 from app.core.rate_limit import limiter  # importer AVANT main pour patcher
 from main import app  # noqa: E402 — doit être APRÈS os.environ
 
@@ -63,6 +63,13 @@ engine_test = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+
+# La base de test doit se comporter comme PostgreSQL, sinon un défaut ne se
+# découvre qu'une fois en ligne. `lower()`/`upper()` de SQLite ignorent les
+# accents, et `translate()` n'existe pas du tout — or la recherche sans accent
+# s'appuie dessus.
+event.listen(engine_test, "connect",
+             lambda connexion, _enregistrement: enregistrer_fonctions_portables(connexion))
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine_test)
 
 

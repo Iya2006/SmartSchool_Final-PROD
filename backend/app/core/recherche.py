@@ -6,9 +6,20 @@ directeur tape « traore » sans accent : il doit trouver « Traoré ». Or `ili
 distingue é ≠ e — donc seul le matricule (sans accent) répondait, d'où le
 symptôme « la recherche par nom ne marche pas, seul le matricule ».
 
-Portable PostgreSQL (prod) ET SQLite (tests) : on n'utilise QUE `lower()` et
-`replace()`, supportés des deux côtés — pas `unaccent`/`translate` (absents de
-SQLite, et `unaccent` exige une extension à activer côté base).
+Portable PostgreSQL (prod) ET SQLite (poste hors-ligne, tests) : `lower()` et
+`translate()`. PostgreSQL a les deux nativement, sans extension à activer —
+contrairement à `unaccent`, qu'il faudrait faire installer par chaque
+hébergeur. Côté SQLite, `translate()` est posé sur chaque connexion par
+`app/core/database.py`.
+
+POURQUOI PAS UNE PILE DE `replace()`
+------------------------------------
+C'était la version précédente : un `replace()` par accent, imbriqués. Sur cinq
+colonnes et vingt-sept accents, cela faisait 135 appels dans une seule clause
+WHERE. SQLite refusait la requête (« parser stack overflow ») et PostgreSQL
+l'acceptait en évaluant ces 135 opérations de chaîne sur CHAQUE ligne du join
+— sur les factures d'une grande école, la recherche d'impayés devenait
+sensiblement lente. Un seul `translate()` remplace toute la pile.
 """
 from sqlalchemy import func
 
@@ -27,6 +38,16 @@ _ACCENTS = {
 }
 
 
+# Les deux chaînes que `translate()` attend : les accents d'un côté, les
+# lettres de base de l'autre, caractère pour caractère. Construites depuis
+# `_ACCENTS` pour qu'ajouter un accent à la table suffise — tenir deux chaînes
+# à la main finirait par les désaligner, et `translate()` SUPPRIMERAIT alors
+# les caractères en trop au lieu de les remplacer.
+_DE = "".join(_ACCENTS.keys())
+_VERS = "".join(_ACCENTS.values())
+assert len(_DE) == len(_VERS), "table d'accents désalignée"
+
+
 def normaliser_terme(terme: str) -> str:
     """Terme tapé par l'utilisateur → minuscule sans accent."""
     t = (terme or "").strip().lower()
@@ -38,10 +59,7 @@ def sans_accent(colonne):
 
     À comparer avec un terme lui-même passé par `normaliser_terme`.
     """
-    expr = func.lower(colonne)
-    for accent, base in _ACCENTS.items():
-        expr = func.replace(expr, accent, base)
-    return expr
+    return func.translate(func.lower(colonne), _DE, _VERS)
 
 
 def nom_complet(col_prenom, col_nom):
