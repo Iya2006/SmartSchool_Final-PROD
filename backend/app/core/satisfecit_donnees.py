@@ -28,7 +28,7 @@ def distinction_du_bulletin(db: Session, bulletin) -> str:
     """
     from app.core.zenith_baremes import (
         charger_bareme, charger_verrou_conduite, distinction, est_la_conduite,
-        libelle_matiere_conduite,
+        libelles_matiere_conduite,
     )
     from app.services.notation import get_cycle_key
 
@@ -43,7 +43,7 @@ def distinction_du_bulletin(db: Session, bulletin) -> str:
     cycle_key = get_cycle_key(classe.classe_id, db)
     bareme = charger_bareme(db, classe.etablissement_id, cycle_key)
     verrou = charger_verrou_conduite(db, classe.etablissement_id, cycle_key)
-    libelle_conduite = libelle_matiere_conduite(db, classe.etablissement_id)
+    libelles_conduite = libelles_matiere_conduite(db, classe.etablissement_id)
 
     note_conduite = None
     for ligne, matiere in (
@@ -51,7 +51,7 @@ def distinction_du_bulletin(db: Session, bulletin) -> str:
         .join(Matiere, Matiere.matiere_id == BulletinLigne.matiere_id)
         .filter(BulletinLigne.bulletin_id == bulletin.bulletin_id).all()
     ):
-        if est_la_conduite(matiere.libelle, libelle_conduite) and ligne.moyenne_matiere is not None:
+        if est_la_conduite(matiere.libelle, libelles_conduite) and ligne.moyenne_matiere is not None:
             note_conduite = float(ligne.moyenne_matiere)
             break
 

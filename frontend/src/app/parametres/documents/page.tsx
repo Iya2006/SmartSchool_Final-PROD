@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
     FileText, LayoutTemplate, ToggleLeft, ShieldAlert,
     PenTool, Image as ImageIcon, Save, CheckCircle,
-    Loader2, X, Info
+    Loader2, X, Info, Award
 } from 'lucide-react';
 import SettingsLayout from '@/components/SettingsLayout';
 import api from '@/lib/api';
@@ -19,6 +19,7 @@ const TABS = [
     { id: 'champs',        label: 'Champs',         Icon: ToggleLeft },
     { id: 'appreciations', label: 'Appréciations',  Icon: ShieldAlert },
     { id: 'signatures',    label: 'Signatures',     Icon: PenTool },
+    { id: 'zenith',        label: 'Format Zénith',  Icon: Award },
     { id: 'filigrane',     label: 'Filigrane',      Icon: ImageIcon },
 ] as const;
 type TabId = typeof TABS[number]['id'];
@@ -48,6 +49,11 @@ interface DocumentsSettings {
     signature_directeur: boolean;
     signature_prof: boolean;
     signature_parent: boolean;
+    // Format Zénith : ce que l'école est seule à pouvoir écrire sur la feuille.
+    tutelle: string;
+    devise_bulletin: string;
+    nom_chef: string;
+    fonction_chef: string;
     filigrane_actif: boolean;
     filigrane_texte: string;
     filigrane_opacite: number;
@@ -74,6 +80,10 @@ const DEFAULT_SETTINGS: DocumentsSettings = {
     signature_directeur: true,
     signature_prof: true,
     signature_parent: true,
+    tutelle: '',
+    devise_bulletin: '',
+    nom_chef: '',
+    fonction_chef: '',
     filigrane_actif: false,
     filigrane_texte: 'SMART SCHOOL',
     filigrane_opacite: 0.08,
@@ -139,17 +149,41 @@ export default function DocumentsPage() {
     const [settings, setSettings] = useState<DocumentsSettings>(DEFAULT_SETTINGS);
     const [original, setOriginal] = useState<DocumentsSettings>(DEFAULT_SETTINGS);
 
+    // La matière de conduite est une règle de notation, pas une option
+    // d'impression : elle est rangée en NOTATION, où le barème Zénith va la
+    // lire. Elle se règle ici parce que c'est ici que la direction prépare ses
+    // bulletins — lui faire traverser deux écrans pour un réglage n'aurait
+    // servi que la logique interne du logiciel.
+    const [matiereConduite, setMatiereConduite] = useState('');
+    const [matiereConduiteOrig, setMatiereConduiteOrig] = useState('');
+
     const ETABLISSEMENT_ID = 1; // Temporaire, à remplacer par le vrai contexte
     const CATEGORIE = 'DOCUMENTS';
+    const CLE_MATIERE_CONDUITE = 'zenith.conduite.matiere';
 
     const loadSettings = useCallback(async () => {
         try {
             setLoading(true);
-            const res = await api.get(`/api/parametrage/settings?etablissement_id=${ETABLISSEMENT_ID}&categorie=${CATEGORIE}`);
-            const parsed = parseSettings(res.data);
+            // Les deux catégories en parallèle, et `allSettled` plutôt que
+            // `all` : un réglage de notation absent ne doit pas vider l'écran
+            // des documents.
+            const [docs, notation] = await Promise.allSettled([
+                api.get(`/api/parametrage/settings?etablissement_id=${ETABLISSEMENT_ID}&categorie=${CATEGORIE}`),
+                api.get(`/api/parametrage/settings?etablissement_id=${ETABLISSEMENT_ID}&categorie=NOTATION`),
+            ]);
+            if (docs.status === 'rejected') throw docs.reason;
+
+            const parsed = parseSettings(docs.value.data);
             const merged = { ...DEFAULT_SETTINGS, ...parsed };
             setSettings(merged);
             setOriginal(merged);
+
+            const conduite = notation.status === 'fulfilled'
+                ? (notation.value.data as ParametreSetting[])
+                      .find(p => p.cle === CLE_MATIERE_CONDUITE)?.valeur ?? ''
+                : '';
+            setMatiereConduite(conduite);
+            setMatiereConduiteOrig(conduite);
         } catch (error) {
             console.error(error);
             showToast('Erreur lors du chargement des paramètres', 'error');
@@ -167,7 +201,8 @@ export default function DocumentsPage() {
         setTimeout(() => setToast(null), 3000);
     };
 
-    const hasChanges = JSON.stringify(settings) !== JSON.stringify(original);
+    const hasChanges = JSON.stringify(settings) !== JSON.stringify(original)
+        || matiereConduite !== matiereConduiteOrig;
 
     const handleSave = async () => {
         try {
@@ -188,17 +223,31 @@ export default function DocumentsPage() {
                 buildParam('signature_directeur', settings.signature_directeur, 'BOOLEAN'),
                 buildParam('signature_prof', settings.signature_prof, 'BOOLEAN'),
                 buildParam('signature_parent', settings.signature_parent, 'BOOLEAN'),
+                buildParam('tutelle', settings.tutelle, 'TEXT'),
+                buildParam('devise_bulletin', settings.devise_bulletin, 'TEXT'),
+                buildParam('nom_chef', settings.nom_chef, 'TEXT'),
+                buildParam('fonction_chef', settings.fonction_chef, 'TEXT'),
                 buildParam('filigrane_actif', settings.filigrane_actif, 'BOOLEAN'),
                 buildParam('filigrane_texte', settings.filigrane_texte, 'TEXT'),
                 buildParam('filigrane_opacite', settings.filigrane_opacite, 'NUMBER'),
                 buildParam('filigrane_bulletins', settings.filigrane_bulletins, 'BOOLEAN'),
                 buildParam('filigrane_certificats', settings.filigrane_certificats, 'BOOLEAN'),
                 buildParam('filigrane_recus', settings.filigrane_recus, 'BOOLEAN'),
+                // Rangée en NOTATION : c'est là que le barème Zénith la lit.
+                {
+                    etablissement_id: ETABLISSEMENT_ID,
+                    categorie: 'NOTATION',
+                    cle: CLE_MATIERE_CONDUITE,
+                    valeur: matiereConduite.trim(),
+                    type_valeur: 'TEXT' as const,
+                },
             ];
 
             await api.put(`/api/parametrage/settings?etablissement_id=${ETABLISSEMENT_ID}`, paramsToSave);
 
             setOriginal(settings);
+            setMatiereConduiteOrig(matiereConduite.trim());
+            setMatiereConduite(matiereConduite.trim());
             showToast('Paramètres enregistrés avec succès !');
         } catch (error) {
             console.error(error);
@@ -208,7 +257,10 @@ export default function DocumentsPage() {
         }
     };
 
-    const handleCancel = () => setSettings(original);
+    const handleCancel = () => {
+        setSettings(original);
+        setMatiereConduite(matiereConduiteOrig);
+    };
 
     const update = <K extends keyof DocumentsSettings>(k: K, v: DocumentsSettings[K]) => {
         setSettings(s => ({ ...s, [k]: v }));
@@ -544,6 +596,114 @@ export default function DocumentsPage() {
                             onChange={(v: boolean) => update('signature_parent', v)}
                             icon={PenTool}
                         />
+                    </motion.div>
+                )}
+
+                {/* ── Tab: Format Zénith ── */}
+                {activeTab === 'zenith' && (
+                    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className={styles.section}>
+                        <div className={styles.sectionHeader}>
+                            <Award className={styles.sectionIcon} size={24} />
+                            <h3>Bulletin « Format Zénith »</h3>
+                            <span className={styles.sectionSubtitle}>Ce que votre école est seule à pouvoir écrire</span>
+                        </div>
+
+                        <div className={styles.infoBox} style={{ marginBottom: '1.5rem' }}>
+                            <Info size={18} />
+                            <p>
+                                Laissés vides, ces blocs sortent vides sur le bulletin.
+                                Ils n&apos;apparaissent que sur le Format Zénith — le bulletin
+                                classique n&apos;en tient pas compte.
+                            </p>
+                        </div>
+
+                        <div className={styles.fieldRow} style={{ marginBottom: '1.5rem' }}>
+                            <label>Chaîne administrative (coin haut gauche)</label>
+                            <textarea
+                                className={styles.inputFancy}
+                                rows={4}
+                                value={settings.tutelle}
+                                onChange={(e) => update('tutelle', e.target.value)}
+                                placeholder={'MENA-ETFP\nI.R.E DE CONAKRY\nD.C.E DE RATOMA\nD.S.E.E DE RATOMA'}
+                                style={{ resize: 'vertical', lineHeight: 1.5 }}
+                            />
+                            <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                                Une ligne par niveau de tutelle, quatre au maximum. Les barres
+                                obliques sont acceptées à la place des retours à la ligne.
+                            </span>
+                        </div>
+
+                        <div className={styles.fieldsGrid} style={{ marginBottom: '1.5rem' }}>
+                            <div className={styles.fieldRow}>
+                                <label>Nom du chef d&apos;établissement</label>
+                                <input
+                                    type="text"
+                                    className={styles.inputFancy}
+                                    value={settings.nom_chef}
+                                    onChange={(e) => update('nom_chef', e.target.value)}
+                                    placeholder="Ex : M. Mamadou CAMARA"
+                                    maxLength={120}
+                                />
+                                <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                                    Imprimé sous la ligne de signature. Sans saisie, c&apos;est le
+                                    directeur de la fiche établissement qui est repris.
+                                </span>
+                            </div>
+                            <div className={styles.fieldRow}>
+                                <label>Sa fonction (facultatif)</label>
+                                <input
+                                    type="text"
+                                    className={styles.inputFancy}
+                                    value={settings.fonction_chef}
+                                    onChange={(e) => update('fonction_chef', e.target.value)}
+                                    placeholder="Déduite du cycle : Le Proviseur, Le Principal…"
+                                    maxLength={60}
+                                />
+                                <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                                    Vide, elle suit le cycle : La Directrice en maternelle, Le
+                                    Directeur au primaire, Le Principal au collège, Le Proviseur
+                                    au lycée.
+                                </span>
+                            </div>
+                        </div>
+
+                        <div className={styles.fieldsGrid}>
+                            <div className={styles.fieldRow}>
+                                <label>Devise de l&apos;école (bas de page)</label>
+                                <input
+                                    type="text"
+                                    className={styles.inputFancy}
+                                    value={settings.devise_bulletin}
+                                    onChange={(e) => update('devise_bulletin', e.target.value)}
+                                    placeholder="Ex : Travail — Discipline — Réussite"
+                                    maxLength={120}
+                                />
+                                <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                                    Sans devise, le bas de page n&apos;est pas tracé et le tableau
+                                    des notes respire d&apos;autant.
+                                </span>
+                            </div>
+                            <div className={styles.fieldRow}>
+                                <label>Matière de conduite</label>
+                                <input
+                                    type="text"
+                                    className={styles.inputFancy}
+                                    value={matiereConduite}
+                                    onChange={(e) => setMatiereConduite(e.target.value)}
+                                    placeholder="Conduite, Discipline, Comportement"
+                                    maxLength={120}
+                                />
+                                <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                                    C&apos;est elle qui commande la distinction : sous le seuil, la
+                                    sanction tombe même avec une excellente moyenne. Elle est
+                                    aussi imprimée en dernière ligne du tableau. Reconnue par
+                                    défaut sous les noms <strong>Conduite</strong>,{' '}
+                                    <strong>Discipline</strong> et <strong>Comportement</strong> —
+                                    saisissez le vôtre ici s&apos;il est différent, plusieurs noms
+                                    séparés par une virgule.
+                                </span>
+                            </div>
+                        </div>
                     </motion.div>
                 )}
 

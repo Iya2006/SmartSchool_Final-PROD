@@ -196,10 +196,10 @@ class TestLaConduiteSurUnVraiBulletin:
     """De bout en bout : la conduite est une matière, et elle commande la
     distinction imprimée sur la feuille."""
 
-    def _ajouter_conduite(self, db, ecole, bulletin, note):
+    def _ajouter_conduite(self, db, ecole, bulletin, note, libelle="Conduite"):
         uid = _uid()
         m = Matiere(cycle_id=ecole["cycle"].cycle_id, code=f"CDT{uid}",
-                    libelle="Conduite", coefficient_defaut=1, note_sur=20,
+                    libelle=libelle, coefficient_defaut=1, note_sur=20,
                     est_obligatoire="O")
         db.add(m); db.commit(); db.refresh(m)
         db.add(ClasseMatiere(classe_id=ecole["classe"].classe_id, matiere_id=m.matiere_id,
@@ -269,6 +269,79 @@ class TestLaConduiteSurUnVraiBulletin:
 
         assert construire(db, b.bulletin_id)["appreciation_conseil"] == ""
 
+    # ── Le défaut constaté en production ──────────────────────────────────
+    # Première école à sortir des bulletins Zénith : sa matière de conduite
+    # s'appelle « Discipline ». Le barème ne cherchait que « conduite », le
+    # verrou ne s'est jamais déclenché, et un élève à 15,00 de moyenne avec
+    # 9,00 de discipline est sorti avec « Tableau d'honneur + Encouragements ».
+    # Les trois tests ci-dessous rejouent ce bulletin à l'identique.
+
+    @pytest.mark.parametrize("libelle", ["Discipline", "DISCIPLINE", "Comportement",
+                                         "Conduite / Discipline"])
+    def test_la_conduite_est_reconnue_sous_ses_autres_noms(self, db, ecole, libelle):
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, f"Camara{_uid()}", 15.0,
+                                             [15.0, 15.0, 15.0])
+        self._ajouter_conduite(db, ecole, b, 9.0, libelle=libelle)
+
+        assert construire(db, b.bulletin_id)["distinction"] == "Blâme", (
+            f"une matière nommée « {libelle} » doit déclencher le verrou"
+        )
+
+    def test_le_bulletin_de_production_donne_bien_un_blame(self, db, ecole):
+        """Le cas exact remonté : 15,00 de moyenne, Discipline à 9,00."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Diallo", 15.0, [15.0, 15.0, 15.0])
+        self._ajouter_conduite(db, ecole, b, 9.0, libelle="Discipline")
+
+        d = construire(db, b.bulletin_id)
+        assert d["distinction"] == "Blâme"
+        assert "Tableau d'honneur" not in d["distinction"]
+
+        # L'appréciation se lit sur l'échelle de CONDUITE. Le bulletin sorti
+        # en production affichait « EFFORT INSUFFISANT » — le mot de l'échelle
+        # du travail, preuve que la matière n'était pas reconnue.
+        ligne = next(m for m in d["matieres"] if m["matiere"] == "Discipline")
+        assert ligne["appreciation"] == "BLÂME".upper(), ligne
+        assert ligne["appreciation"] != "EFFORT INSUFFISANT"
+
+    def test_la_conduite_se_lit_en_derniere_ligne_du_tableau(self, db, ecole):
+        """« Discipline » passait en tête à cause du tri alphabétique."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Soumah", 15.0, [15.0, 15.0, 15.0])
+        self._ajouter_conduite(db, ecole, b, 9.0, libelle="Discipline")
+
+        matieres = construire(db, b.bulletin_id)["matieres"]
+        assert matieres[-1]["matiere"] == "Discipline", [m["matiere"] for m in matieres]
+        # La numérotation suit l'affichage : la dernière ligne porte le dernier
+        # numéro, sinon la feuille imprimerait « 1 » au milieu du tableau.
+        assert [m["numero"] for m in matieres] == list(range(1, len(matieres) + 1))
+        # Et les autres matières restent en ordre alphabétique entre elles.
+        autres = [m["matiere"] for m in matieres[:-1]]
+        assert autres == sorted(autres)
+
+    def test_une_ecole_peut_nommer_elle_meme_sa_matiere_de_conduite(self, db, ecole):
+        """Le réglage de l'école l'emporte sur les noms préchargés."""
+        from app.core.bulletin_zenith_donnees import construire
+        from app.core.zenith_baremes import CATEGORIE, CLE_MATIERE_CONDUITE
+        from app.models.academique import ParametreEtablissement
+
+        db.add(ParametreEtablissement(
+            etablissement_id=ecole["eid"],
+            categorie=CATEGORIE, cle=CLE_MATIERE_CONDUITE,
+            valeur="Tenue et assiduite", type_valeur="TEXT"))
+        db.commit()
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Barry", 15.0, [15.0, 15.0, 15.0])
+        self._ajouter_conduite(db, ecole, b, 9.0, libelle="Tenue et assiduite")
+
+        d = construire(db, b.bulletin_id)
+        assert d["distinction"] == "Blâme"
+        assert d["matieres"][-1]["matiere"] == "Tenue et assiduite"
+
 
 class TestUneMatiereNonEvalueeNeComptePas:
     """
@@ -319,6 +392,84 @@ class TestUneMatiereNonEvalueeNeComptePas:
         moyenne, nb = moyenne_matiere_eleve([], inscription_id=1, notes_lookup={},
                                             type_coefs={})
         assert moyenne is None and nb == 0
+
+
+class TestCeQueLEcoleEstSeuleAPouvoirEcrire:
+    """
+    La chaîne administrative et le nom du chef d'établissement.
+
+    Sorti en production, le bulletin avait ces deux blocs VIDES : personne ne
+    pouvait les saisir. Le MENA-ETFP, l'IRE, la DCE et la DSEE changent d'une
+    préfecture à l'autre, et le nom du directeur n'est devinable par aucun
+    calcul — ils ne peuvent venir que de l'école.
+    """
+
+    def _regler(self, db, ecole, **valeurs):
+        from app.models.academique import ParametreEtablissement
+        for cle, valeur in valeurs.items():
+            db.add(ParametreEtablissement(
+                etablissement_id=ecole["eid"], categorie="DOCUMENTS",
+                cle=f"documents.{cle}", valeur=valeur, type_valeur="TEXT"))
+        db.commit()
+
+    def test_les_lignes_de_tutelle_saisies_arrivent_sur_la_feuille(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        self._regler(db, ecole, tutelle="MENA-ETFP\nI.R.E DE CONAKRY\nD.C.E DE RATOMA\nD.S.E.E DE RATOMA")
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Toure", 14.0, [14.0, 14.0, 14.0])
+
+        assert construire(db, b.bulletin_id)["tutelle"] == [
+            "MENA-ETFP", "I.R.E DE CONAKRY", "D.C.E DE RATOMA", "D.S.E.E DE RATOMA",
+        ]
+
+    def test_les_barres_obliques_valent_des_retours_a_la_ligne(self, db, ecole):
+        """On ne sait pas d'avance comment une direction les tapera."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        self._regler(db, ecole, tutelle="MENA-ETFP / I.R.E DE KANKAN / D.C.E DE KANKAN")
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Sow", 14.0, [14.0, 14.0, 14.0])
+
+        assert construire(db, b.bulletin_id)["tutelle"] == [
+            "MENA-ETFP", "I.R.E DE KANKAN", "D.C.E DE KANKAN",
+        ]
+
+    def test_le_nom_saisi_par_le_chef_l_emporte_sur_la_fiche(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+        from app.models.academique import Etablissement
+
+        etab = db.query(Etablissement).filter(
+            Etablissement.etablissement_id == ecole["eid"]).first()
+        etab.directeur = "Ancien nom de la fiche"
+        db.commit()
+        self._regler(db, ecole, nom_chef="M. Mamadou CAMARA")
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Bah", 14.0, [14.0, 14.0, 14.0])
+        assert construire(db, b.bulletin_id)["nom_chef"] == "M. Mamadou CAMARA"
+
+    def test_sans_saisie_on_reprend_le_directeur_de_la_fiche(self, db, ecole):
+        """Une école qui a déjà rempli son identité n'a rien à ressaisir."""
+        from app.core.bulletin_zenith_donnees import construire
+        from app.models.academique import Etablissement
+
+        etab = db.query(Etablissement).filter(
+            Etablissement.etablissement_id == ecole["eid"]).first()
+        etab.directeur = "Mme Aïssatou DIALLO"
+        db.commit()
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Kourouma", 14.0, [14.0, 14.0, 14.0])
+        assert construire(db, b.bulletin_id)["nom_chef"] == "Mme Aïssatou DIALLO"
+
+    def test_la_fonction_suit_le_cycle_sauf_si_l_ecole_en_decide_autrement(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Conde", 14.0, [14.0, 14.0, 14.0])
+        # La fixture nomme son cycle « Lycée », avec l'accent — l'orthographe
+        # normale. La table ne connaissait que « LYCEE » : la feuille signait
+        # « Le Directeur » au lieu de « Le Proviseur ».
+        assert construire(db, b.bulletin_id)["fonction_chef"] == "Le Proviseur"
+
+        self._regler(db, ecole, fonction_chef="Le Directeur des Études")
+        assert construire(db, b.bulletin_id)["fonction_chef"] == "Le Directeur des Études"
 
 
 class TestLAuthenticite:

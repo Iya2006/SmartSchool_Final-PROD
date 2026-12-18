@@ -32,6 +32,14 @@ DOCUMENTS_DEFAULTS = {
     "documents.signature_directeur": "true",
     "documents.signature_prof": "true",
     "documents.signature_parent": "true",
+    # Format Zénith — ce que l'école est seule à pouvoir écrire. La chaîne
+    # administrative (MENA-ETFP / IRE / DCE / DSEE) diffère d'une préfecture à
+    # l'autre, et le nom du chef d'établissement n'est devinable par personne :
+    # laissés vides, ces blocs sortent vides sur un document officiel.
+    "documents.tutelle": "",
+    "documents.devise_bulletin": "",
+    "documents.nom_chef": "",
+    "documents.fonction_chef": "",
     # Filigrane
     "documents.filigrane_actif": "false",
     "documents.filigrane_texte": "CONFIDENTIEL",

@@ -56,8 +56,24 @@ CLE_COMPARATEUR_CONDUITE = "zenith.conduite.comparateur.{cycle}"
 CLE_SANCTION_CONDUITE = "zenith.conduite.sanction.{cycle}"
 CLE_MATIERE_CONDUITE = "zenith.conduite.matiere"
 
-# Libellé qui désigne la matière « conduite » quand l'école n'a rien précisé.
-LIBELLE_CONDUITE_DEFAUT = "conduite"
+# Libellés qui désignent la matière de conduite quand l'école n'a rien précisé.
+#
+# PLUSIEURS noms, et c'est délibéré. La première mise en production l'a prouvé :
+# le barème ne cherchait que « conduite », l'école avait nommé sa matière
+# « Discipline », et le verrou ne s'est jamais déclenché — un élève à 15,00 de
+# moyenne avec 9,00 de discipline est sorti avec un Tableau d'honneur. Un
+# verrou qui ne reconnaît pas la matière qu'il surveille ne proteste pas : il
+# se tait, et le bulletin part quand même. D'où la liste, et le réglage par
+# école juste en dessous.
+LIBELLES_CONDUITE_DEFAUT = ("conduite", "discipline", "comportement")
+
+# Conservé pour les appels existants qui attendaient un seul libellé.
+LIBELLE_CONDUITE_DEFAUT = LIBELLES_CONDUITE_DEFAUT[0]
+
+# Un libellé trop court reconnaîtrait n'importe quelle matière (« a » est dans
+# « Mathématiques »). En dessous de trois lettres, on l'ignore : mieux vaut un
+# réglage sans effet qu'un verrou qui blâme toute une classe.
+LONGUEUR_MINIMALE_LIBELLE = 3
 
 # Comparateurs acceptés pour le verrou de conduite. L'école choisit si
 # l'égalité exacte au seuil bloque ou non : à 11,00 pile, un élève bascule
@@ -339,22 +355,57 @@ def charger_verrou_conduite(db, etablissement_id: int, cycle_key: str) -> dict:
     }
 
 
+def _sans_accent(texte: str) -> str:
+    table = str.maketrans("àáâãäçèéêëìíîïñòóôõöùúûüýÿ", "aaaaaceeeeiiiinooooouuuuyy")
+    return (texte or "").strip().lower().translate(table)
+
+
+def libelles_matiere_conduite(db, etablissement_id: int) -> tuple:
+    """Comment s'appelle la matière de conduite dans cette école.
+
+    L'école peut en saisir plusieurs, séparées par une virgule, un point-virgule,
+    une barre oblique ou un retour à la ligne : certaines écoles tiennent
+    « Conduite » au collège et « Comportement » au primaire, sur la même feuille
+    de paramètres. On accepte les quatre séparateurs parce qu'on ne sait pas
+    d'avance lequel une direction emploiera, et qu'un réglage mal découpé ne
+    reconnaîtrait plus rien — sans le dire. Sans rien de saisi, on retombe sur
+    les noms courants.
+    """
+    brut = str(_parametre(db, etablissement_id, CLE_MATIERE_CONDUITE) or "")
+    for separateur in (";", "/", "\n"):
+        brut = brut.replace(separateur, ",")
+    morceaux = (_sans_accent(m) for m in brut.split(","))
+    choisis = tuple(m for m in morceaux if len(m) >= LONGUEUR_MINIMALE_LIBELLE)
+    return choisis or LIBELLES_CONDUITE_DEFAUT
+
+
 def libelle_matiere_conduite(db, etablissement_id: int) -> str:
-    """Comment s'appelle la matière « conduite » dans cette école."""
-    return (_parametre(db, etablissement_id, CLE_MATIERE_CONDUITE)
-            or LIBELLE_CONDUITE_DEFAUT).strip().lower()
+    """Le premier libellé de conduite — conservé pour les appels existants."""
+    return libelles_matiere_conduite(db, etablissement_id)[0]
 
 
-def est_la_conduite(libelle_matiere: str, libelle_attendu: str = LIBELLE_CONDUITE_DEFAUT) -> bool:
+def est_la_conduite(libelle_matiere: str, libelles_attendus=LIBELLES_CONDUITE_DEFAUT) -> bool:
     """Cette matière est-elle la conduite ?
 
-    Comparaison sans accent ni casse : une école écrit « Conduite », une
-    autre « CONDUITE », une troisième « Conduite / Discipline ». Rater la
-    reconnaissance reviendrait à n'appliquer aucun verrou de conduite — et
-    personne ne s'en apercevrait, puisque les bulletins sortiraient quand
-    même.
+    Comparaison sans accent ni casse, sur plusieurs noms possibles : une école
+    écrit « Conduite », une autre « DISCIPLINE », une troisième
+    « Conduite / Comportement ». Rater la reconnaissance reviendrait à
+    n'appliquer aucun verrou de conduite — et personne ne s'en apercevrait,
+    puisque les bulletins sortiraient quand même. C'est exactement ce qui
+    s'est produit la première fois.
+
+    Accepte un libellé seul ou une liste, pour que les appels déjà écrits
+    continuent de fonctionner sans changement.
     """
-    def propre(texte: str) -> str:
-        table = str.maketrans("àáâãäçèéêëìíîïñòóôõöùúûüýÿ", "aaaaaceeeeiiiinooooouuuuyy")
-        return (texte or "").strip().lower().translate(table)
-    return propre(libelle_attendu) in propre(libelle_matiere)
+    if isinstance(libelles_attendus, str):
+        libelles_attendus = (libelles_attendus,)
+    matiere = _sans_accent(libelle_matiere)
+    if not matiere:
+        return False
+    # La longueur se mesure APRÈS nettoyage : « ab » entouré d'espaces ferait
+    # six caractères avant, deux après, et reconnaîtrait « Arabe ».
+    candidats = (_sans_accent(a) for a in (libelles_attendus or ()))
+    return any(
+        len(candidat) >= LONGUEUR_MINIMALE_LIBELLE and candidat in matiere
+        for candidat in candidats
+    )

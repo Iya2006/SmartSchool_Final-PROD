@@ -100,6 +100,14 @@ H_PIED = 34.0
 H_DECISION_MIN = 62.0
 H_DECISION_MAX = 170.0
 
+# Le QR de vérification et le logo de l'école se font face sous le titre. Un
+# seul côté pour les deux, et la même ligne de base : deux carrés de tailles
+# différentes, posés à deux hauteurs différentes, se voient immédiatement et
+# font passer la feuille pour un montage. Le logo est inscrit dans son carré
+# sans déformation — une bannière large y occupe toute la largeur et reste
+# centrée en hauteur.
+COTE_CAGE = 58.0
+
 # Largeurs du tableau des matières, en part de la largeur utile. Elles
 # totalisent 1 : toute modification doit garder cette somme, sinon le
 # tableau déborde ou laisse un blanc à droite.
@@ -292,16 +300,19 @@ def _bloc_identite(pdf, d: dict, c: dict, y: float) -> float:
     _gauche(pdf, "Cycle :", MARGE + 2, haut - 12, GRAS, 12, 60)
     _gauche(pdf, d.get("cycle_libelle", ""), MARGE + 78, haut - 12, GRAS, 12, 160)
 
-    # QR de vérification, sous le libellé du cycle.
-    taille_qr = 52
-    y_qr = haut - 20 - taille_qr
-    _qr(pdf, d.get("url_verification"), MARGE + 2, y_qr, taille_qr)
-
-    # Second emplacement du logo, en pendant du QR. C'est bien la même image
-    # que dans l'en-tête : sur le modèle d'origine, l'école apparaît deux
-    # fois sur la feuille.
-    if not _image_logo(pdf, d.get("logo_chemin"), LARGEUR - MARGE - 80, y_qr + 2, 76):
-        _embleme(pdf, c, LARGEUR - MARGE - 78, y_qr + 6, 72)
+    # QR de vérification à gauche, logo de l'école à droite : même côté, même
+    # ligne de base, mêmes retraits de marge. C'est bien la même image que dans
+    # l'en-tête — sur le modèle d'origine, l'école apparaît deux fois sur la
+    # feuille.
+    y_qr = haut - 20 - COTE_CAGE
+    x_qr = MARGE + 2
+    x_logo = LARGEUR - MARGE - 2 - COTE_CAGE
+    _qr(pdf, d.get("url_verification"), x_qr, y_qr, COTE_CAGE)
+    if not _image_logo(pdf, d.get("logo_chemin"), x_logo, y_qr, COTE_CAGE):
+        # L'emblème de secours est un dessin large et bas : on le centre dans
+        # la cage plutôt que de l'étirer à ses dimensions.
+        _embleme(pdf, c, x_logo + COTE_CAGE * 0.04, y_qr + COTE_CAGE * 0.26,
+                 COTE_CAGE * 0.92)
 
     # Ligne « Classe : … Effectif : … Matricule : … »
     y_classe = y_qr - 13
@@ -706,6 +717,23 @@ FONCTION_PAR_CYCLE = {
     "COLLEGE": "Le Principal",
     "LYCEE": "Le Proviseur",
 }
+
+
+def fonction_du_cycle(cycle: Optional[str], defaut: str = "Le Directeur") -> str:
+    """Le titre du chef d'établissement pour ce cycle.
+
+    Même normalisation que `couleurs_du_cycle`, et pour la même raison. Une
+    école qui nomme son cycle « Collège » — l'orthographe normale — ne
+    correspondait à aucune clé : la feuille signait « Le Directeur » là où
+    elle devait signer « Le Principal ». Un titre faux au bas d'un document
+    officiel ne passe pas inaperçu auprès d'une direction.
+    """
+    brut = (cycle or "").strip().upper()
+    brut = brut.replace("É", "E").replace("È", "E").replace("Ê", "E")
+    for cle in ("MATERNELLE", "PRIMAIRE", "COLLEGE", "LYCEE"):
+        if brut.startswith(cle[:3]):
+            return FONCTION_PAR_CYCLE[cle]
+    return defaut
 
 
 if __name__ == "__main__":

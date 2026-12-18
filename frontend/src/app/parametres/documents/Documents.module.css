@@ -70,6 +70,17 @@
 .divider { border: none; border-top: 1px dashed #e2e8f0; margin: 0.5rem 0; }
 .infoHint { font-size: 0.75rem; color: #94a3b8; margin-top: 3px; }
 
+/* Encart d'explication en tête d'un panneau : ce que le réglage change
+   réellement sur le document imprimé. */
+.infoBox {
+    display: flex; align-items: flex-start; gap: 0.7rem;
+    padding: 0.9rem 1.1rem;
+    background: #fff1f2; border: 1px solid #fecdd3; border-radius: 11px;
+    color: #9f1239;
+}
+.infoBox svg { flex-shrink: 0; margin-top: 2px; }
+.infoBox p { margin: 0; font-size: 0.83rem; line-height: 1.5; }
+
 /* ══════════════════════════
    TEMPLATE CARDS
 ══════════════════════════ */

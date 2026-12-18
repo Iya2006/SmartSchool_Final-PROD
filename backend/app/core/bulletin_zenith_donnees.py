@@ -25,6 +25,13 @@ from app.models.academique import (
 # IRE, ni la même DCE, ni la même DSEE.
 CLE_TUTELLE = "documents.tutelle"
 CLE_DEVISE = "documents.devise_bulletin"
+# Le chef d'établissement signe la feuille. Son nom est d'abord celui qu'il a
+# saisi pour les documents ; à défaut on reprend le directeur de la fiche
+# établissement, pour qu'une école qui a déjà rempli son identité n'ait rien à
+# ressaisir. Sa fonction se déduit du cycle, sauf si l'école en décide autrement
+# (un « Directeur des études » n'est ni un Proviseur ni un Principal).
+CLE_NOM_CHEF = "documents.nom_chef"
+CLE_FONCTION_CHEF = "documents.fonction_chef"
 
 
 def _lignes_tutelle(settings: dict, etablissement) -> list:
@@ -177,7 +184,7 @@ def _titre(bulletin, trimestre, annee) -> str:
 
 def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
     """Le dictionnaire attendu par `bulletin_zenith.generer_pdf_zenith`."""
-    from app.core.bulletin_zenith import FONCTION_PAR_CYCLE, couleurs_du_cycle  # noqa: F401
+    from app.core.bulletin_zenith import couleurs_du_cycle, fonction_du_cycle  # noqa: F401
     from app.core.documents_settings import get_documents_settings
     from app.core.verification_bulletin import code_verification, url_verification
 
@@ -223,7 +230,7 @@ def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
     from app.core.zenith_baremes import (
         appreciation_conduite, appreciation_travail, charger_bareme,
         charger_verrou_conduite, distinction, est_la_conduite,
-        libelle_matiere_conduite,
+        libelles_matiere_conduite,
     )
     from app.services.notation import get_bareme_defaut_cycle, get_cycle_key
 
@@ -231,7 +238,19 @@ def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
     echelle = get_bareme_defaut_cycle(db, classe.etablissement_id, cycle_key)
     bareme = charger_bareme(db, classe.etablissement_id, cycle_key)
     verrou = charger_verrou_conduite(db, classe.etablissement_id, cycle_key)
-    libelle_conduite = libelle_matiere_conduite(db, classe.etablissement_id)
+    libelles_conduite = libelles_matiere_conduite(db, classe.etablissement_id)
+
+    # La conduite se lit en DERNIÈRE ligne du tableau, après les matières
+    # enseignées — c'est sa place sur le modèle, et elle se justifie : ce n'est
+    # pas une matière du programme, c'est le jugement de l'école sur la tenue
+    # de l'élève, et c'est elle qui commande la distinction juste en dessous.
+    # Le tri par ordre alphabétique la plaçait en tête quand elle s'appelait
+    # « Discipline ». `sorted` est stable : l'ordre alphabétique est conservé
+    # à l'intérieur de chaque groupe.
+    lignes = sorted(
+        lignes,
+        key=lambda couple: 1 if est_la_conduite(couple[1].libelle, libelles_conduite) else 0,
+    )
 
     matieres = []
     total_coef = 0.0
@@ -246,7 +265,7 @@ def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
         # moyenne, avec son coefficient. Elle n'est mise à part que sur deux
         # points — son appréciation se lit dans l'autre colonne du barème, et
         # sa note commande la distinction.
-        conduite = est_la_conduite(matiere.libelle, libelle_conduite)
+        conduite = est_la_conduite(matiere.libelle, libelles_conduite)
         if conduite and note is not None:
             note_conduite = note
         if note is not None:
@@ -334,7 +353,13 @@ def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
         # conseil à sa place.
         "appreciation_conseil": "",
         "decision": bulletin.decision or "",
-        "fonction_chef": FONCTION_PAR_CYCLE.get((cycle or "").upper()[:10], "Le Directeur"),
-        "nom_chef": (getattr(etablissement, "directeur", "") or "") if etablissement else "",
+        "fonction_chef": (
+            ((settings or {}).get(CLE_FONCTION_CHEF) or "").strip()
+            or fonction_du_cycle(cycle)
+        ),
+        "nom_chef": (
+            ((settings or {}).get(CLE_NOM_CHEF) or "").strip()
+            or ((getattr(etablissement, "directeur", "") or "") if etablissement else "")
+        ),
         "devise": (settings or {}).get(CLE_DEVISE, "") or "",
     }
