@@ -146,7 +146,25 @@ BAREME_SECONDAIRE = [
 
 # Verrou de conduite : valeurs confirmées par Zénith.
 SEUIL_CONDUITE = {"maternelle": 6.0, "primaire": 6.0, "college": 11.0, "lycee": 11.0}
-SANCTION_CONDUITE_DEFAUT = "Blâme"
+# Ce qui s'imprime quand le verrou de conduite s'applique — le cas d'un élève
+# qui méritait la distinction mais dont la conduite ne suit pas.
+#
+# « Blâme » disait la sanction sans dire ce qu'elle coûte. Le libellé nomme
+# désormais ce que l'élève PERD, parce que c'est l'information utile pour la
+# famille : il avait la moyenne, c'est sa conduite qui l'a privé du tableau
+# d'honneur. Reste modifiable par école depuis l'écran des barèmes.
+SANCTION_CONDUITE_DEFAUT = "Tableau d'honneur refusé pour mauvaise conduite"
+
+# Les mots qui font d'une « distinction » une sanction.
+#
+# UNE SEULE LISTE, et elle est ici. Deux endroits en ont besoin — le satisfecit
+# (`a_le_tableau_d_honneur`) et la couleur de la feuille
+# (`bulletin_zenith.couleurs_de_la_distinction`) — et tous deux tombent dans le
+# même piège : « Tableau d'honneur refusé pour mauvaise conduite » CONTIENT
+# « tableau d'honneur ». Tenir deux listes séparées finirait par n'en corriger
+# qu'une, et l'écart ne se verrait que sur les bulletins d'élèves sanctionnés.
+MOTS_REFUS_DISTINCTION = ("refus", "blame", "avertissement", "sanction", "exclusion")
+_MOTS_REFUS_DISTINCTION = MOTS_REFUS_DISTINCTION  # usage interne
 
 _PAR_CYCLE = {
     "maternelle": BAREME_PRIMAIRE,
@@ -246,9 +264,26 @@ def a_le_tableau_d_honneur(texte_distinction: str) -> bool:
 
     On regarde le texte réellement attribué, et non la moyenne : un élève
     privé de distinction par sa conduite ne doit jamais recevoir de
-    satisfecit, et c'est exactement ce que le texte dit alors.
+    satisfecit.
+
+    ATTENTION AU PIÈGE, IL A DÉJÀ MORDU
+    -----------------------------------
+    La sanction de conduite s'appelle « Tableau d'honneur REFUSÉ pour mauvaise
+    conduite » : elle nomme ce que l'élève perd, et contient donc les mots
+    « tableau d'honneur ». Un simple test d'inclusion répondait OUI sur ce
+    texte, et l'élève sanctionné recevait le satisfecit que le verrou venait
+    précisément de lui retirer.
+
+    Les mots de refus se cherchent donc EN PREMIER. Même piège, même ordre et
+    même liste que `couleurs_de_la_distinction` dans `bulletin_zenith.py` :
+    toute distinction qui parle de refus ou de sanction n'en est pas une.
     """
-    return "tableau d'honneur" in (texte_distinction or "").lower()
+    texte = _sans_accent(texte_distinction)
+    if not texte:
+        return False
+    if any(mot in texte for mot in _MOTS_REFUS_DISTINCTION):
+        return False
+    return "tableau d'honneur" in texte or "tableau d honneur" in texte
 
 
 # ════════════════════════════════════════════════════════════════════════

@@ -55,12 +55,45 @@ interface BlocCycle {
 
 type Cycles = Record<string, BlocCycle>;
 
+// Plus de pastille de couleur par cycle : la feuille ne porte plus la
+// couleur de son cycle mais celle de la distinction obtenue. Les laisser ici
+// laisserait croire le contraire, à l'endroit même où l'on règle les
+// distinctions.
 const CYCLES = [
-    { id: 'maternelle', label: 'Maternelle', couleur: '#9C2D5C' },
-    { id: 'primaire',   label: 'Primaire',   couleur: '#6B3E1C' },
-    { id: 'college',    label: 'Collège',    couleur: '#14603C' },
-    { id: 'lycee',      label: 'Lycée',      couleur: '#15366B' },
+    { id: 'maternelle', label: 'Maternelle' },
+    { id: 'primaire',   label: 'Primaire' },
+    { id: 'college',    label: 'Collège' },
+    { id: 'lycee',      label: 'Lycée' },
 ] as const;
+
+/** Ce que le serveur écrit quand l'école n'a rien saisi. Le libellé nomme ce
+ * que l'élève PERD, parce que c'est l'information utile pour la famille : il
+ * avait la moyenne, c'est sa conduite qui l'a privé du tableau d'honneur. */
+const SANCTION_PAR_DEFAUT = "Tableau d'honneur refusé pour mauvaise conduite";
+
+/** Les teintes de `bulletin_zenith.COULEURS_DISTINCTION`, pour montrer ici la
+ * couleur que prendra réellement la feuille. */
+const TEINTES = {
+    FELICITATIONS: '#8A6A00',
+    ENCOURAGEMENTS: '#14603C',
+    TABLEAU: '#15366B',
+    NEUTRE: '#44505F',
+} as const;
+
+/** Miroir de `couleurs_de_la_distinction`. Les mots de refus se cherchent EN
+ * PREMIER : « Tableau d'honneur refusé pour mauvaise conduite » contient
+ * « tableau d'honneur », et dans le mauvais ordre une sanction prendrait la
+ * couleur d'une récompense. */
+function teinteDistinction(distinction?: string): string {
+    const t = (distinction || '').toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if (!t) return TEINTES.NEUTRE;
+    if (/refus|blame|avertissement|sanction|exclusion/.test(t)) return TEINTES.NEUTRE;
+    if (t.includes('felicitation')) return TEINTES.FELICITATIONS;
+    if (t.includes('encouragement')) return TEINTES.ENCOURAGEMENTS;
+    if (t.includes('tableau') || t.includes('honneur')) return TEINTES.TABLEAU;
+    return TEINTES.NEUTRE;
+}
 
 type ToastState = { msg: string; type: 'success' | 'error' } | null;
 
@@ -300,7 +333,7 @@ export default function BaremesPage() {
                 ? conduite <= bloc.seuil_conduite
                 : conduite < bloc.seuil_conduite;
             if (bloque) {
-                distinction = bloc.sanction_conduite || 'Blâme';
+                distinction = bloc.sanction_conduite || SANCTION_PAR_DEFAUT;
                 motifVerrou = `Conduite ${conduite.toFixed(2).replace('.', ',')} `
                     + `${bloc.comparateur_conduite === '<=' ? '≤' : '<'} `
                     + `${bloc.seuil_conduite.toFixed(2).replace('.', ',')} : le verrou de conduite `
@@ -356,7 +389,6 @@ export default function BaremesPage() {
                         <button key={c.id}
                             className={`${styles.tab} ${cycleActif === c.id ? styles.tabActive : ''}`}
                             onClick={() => setCycleActif(c.id)}>
-                            <span className={styles.tabPastille} style={{ background: c.couleur }} />
                             {c.label}
                             {cycles[c.id]?.personnalise && (
                                 <span className={styles.tabBadge}>modifié</span>
@@ -546,7 +578,7 @@ export default function BaremesPage() {
                             <label>Sanction appliquée</label>
                             <input type="text" className={styles.txt} value={bloc.sanction_conduite}
                                 onChange={e => majBloc({ sanction_conduite: e.target.value })}
-                                placeholder="Blâme" maxLength={60} />
+                                placeholder={SANCTION_PAR_DEFAUT} maxLength={60} />
                             <span className={styles.hint}>
                                 Le mot imprimé dans la case « Distinction / Sanction » du bulletin.
                             </span>
@@ -633,6 +665,22 @@ export default function BaremesPage() {
                                         : (essai?.distinction ? styles.resultatHonneur : '')}`}>
                                     {essai?.distinction
                                         || <span className={styles.resultatVide}>aucune mention</span>}
+                                </span>
+                            </div>
+                            <div className={styles.resultatLigne}>
+                                <span className={styles.resultatLabel}>Couleur de la feuille</span>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                                    <span style={{
+                                        width: 16, height: 16, borderRadius: 4, flexShrink: 0,
+                                        background: teinteDistinction(essai?.distinction),
+                                        border: '1px solid rgba(0,0,0,0.12)',
+                                    }} />
+                                    <span className={styles.resultatValeur}>
+                                        {teinteDistinction(essai?.distinction) === TEINTES.FELICITATIONS ? 'Or'
+                                            : teinteDistinction(essai?.distinction) === TEINTES.ENCOURAGEMENTS ? 'Vert'
+                                            : teinteDistinction(essai?.distinction) === TEINTES.TABLEAU ? 'Bleu'
+                                            : 'Gris neutre'}
+                                    </span>
                                 </span>
                             </div>
                             {essai?.motifVerrou && (

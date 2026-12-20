@@ -24,7 +24,6 @@
 }
 .tab:hover { color: #0f172a; border-color: #cbd5e1; }
 .tabActive { background: #047857; border-color: #047857; color: white; }
-.tabPastille { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 .tabBadge {
     font-size: 0.68rem; font-weight: 800; padding: 1px 7px; border-radius: 99px;
     background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa;

@@ -18,9 +18,10 @@ Tableau d'honneur ou n'a rien.
 import pytest
 
 from app.core.zenith_baremes import (
-    BAREME_PRIMAIRE, BAREME_SECONDAIRE, a_le_tableau_d_honneur,
-    appreciation_conduite, appreciation_travail, bareme_par_defaut,
-    distinction, est_la_conduite, tranche_pour, verifier_coherence,
+    BAREME_PRIMAIRE, BAREME_SECONDAIRE, SANCTION_CONDUITE_DEFAUT,
+    a_le_tableau_d_honneur, appreciation_conduite, appreciation_travail,
+    bareme_par_defaut, distinction, est_la_conduite, tranche_pour,
+    verifier_coherence,
 )
 
 SEC = BAREME_SECONDAIRE
@@ -32,19 +33,19 @@ class TestLeVerrouDeConduite:
     def test_une_conduite_insuffisante_blame_malgre_une_excellente_moyenne(self):
         """Le cœur de la règle : la discipline l'emporte sur l'académique."""
         assert distinction(SEC, 17.0) == "Tableau d'honneur + Félicitations"
-        assert distinction(SEC, 17.0, note_conduite=10.0, seuil_conduite=11.0) == "Blâme"
+        assert distinction(SEC, 17.0, note_conduite=10.0, seuil_conduite=11.0) == SANCTION_CONDUITE_DEFAUT
 
     def test_l_egalite_au_seuil_ne_bloque_pas(self):
         """Décision de l'école : 11/20 pile est une conduite acceptable.
         C'est EN DESSOUS que la sanction tombe."""
         assert distinction(SEC, 17.0, note_conduite=11.0,
                            seuil_conduite=11.0) == "Tableau d'honneur + Félicitations"
-        assert distinction(SEC, 17.0, note_conduite=10.9, seuil_conduite=11.0) == "Blâme"
+        assert distinction(SEC, 17.0, note_conduite=10.9, seuil_conduite=11.0) == SANCTION_CONDUITE_DEFAUT
 
     def test_le_comparateur_est_configurable(self):
         """Une école peut vouloir au contraire que 11 pile bloque."""
         assert distinction(SEC, 17.0, note_conduite=11.0, seuil_conduite=11.0,
-                           comparateur="<=") == "Blâme"
+                           comparateur="<=") == SANCTION_CONDUITE_DEFAUT
 
     def test_sans_note_de_conduite_on_ne_sanctionne_pas(self):
         """On ne punit pas un élève pour une note que l'école n'a pas saisie."""
@@ -60,7 +61,7 @@ class TestLeVerrouDeConduite:
         assert distinction(SEC, 12.0, note_conduite=18.0, seuil_conduite=11.0) == ""
 
     def test_le_seuil_du_primaire_est_sur_dix(self):
-        assert distinction(PRI, 7.80, note_conduite=5.9, seuil_conduite=6.0) == "Blâme"
+        assert distinction(PRI, 7.80, note_conduite=5.9, seuil_conduite=6.0) == SANCTION_CONDUITE_DEFAUT
         assert distinction(PRI, 7.80, note_conduite=8.0,
                            seuil_conduite=6.0) == "Tableau d'honneur + Félicitations"
 

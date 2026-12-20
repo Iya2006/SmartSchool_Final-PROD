@@ -57,9 +57,65 @@ COULEURS_CYCLE = {
 }
 CYCLE_DEFAUT = "LYCEE"
 
+# ── Couleurs par DISTINCTION ───────────────────────────────────────────
+# Décision de l'école : la feuille ne porte plus la couleur de son cycle,
+# mais celle de ce que l'élève a obtenu. Un enfant du primaire au Tableau
+# d'honneur reçoit exactement la même feuille qu'un lycéen au Tableau
+# d'honneur — c'est la récompense qui se voit, pas le niveau.
+#
+# L'or se repère dans une pile de bulletins sans avoir à lire le texte, et
+# le gris neutre ne stigmatise pas : un élève sans mention n'a pas à porter
+# une couleur qui le désigne.
+COULEURS_DISTINCTION = {
+    "FELICITATIONS":   {"fonce": HexColor("#8A6A00"), "pale": HexColor("#FBEFC2")},
+    "ENCOURAGEMENTS":  {"fonce": HexColor("#14603C"), "pale": HexColor("#C6ECD6")},
+    "TABLEAU":         {"fonce": HexColor("#15366B"), "pale": HexColor("#BFE1F8")},
+    "NEUTRE":          {"fonce": HexColor("#44505F"), "pale": HexColor("#E3E8ED")},
+}
+
+# Le texte de la distinction est libre : chaque école écrit le sien depuis
+# l'écran des barèmes. On reconnaît donc des MOTS, pas des libellés exacts.
+#
+# L'ORDRE COMPTE, et c'est le piège de cette fonction : « Tableau d'honneur
+# refusé pour mauvaise conduite » contient « tableau d'honneur ». Reconnu
+# dans le mauvais ordre, un élève sanctionné recevrait la feuille bleue des
+# élèves distingués. Les mots de refus se cherchent donc EN PREMIER.
+#
+# La liste vient des règles, pas d'ici : le satisfecit a besoin exactement de
+# la même, et deux copies finiraient par diverger sans que personne ne le voie
+# — l'écart ne se montrerait que sur les bulletins d'élèves sanctionnés.
+from app.core.zenith_baremes import MOTS_REFUS_DISTINCTION as _MOTS_REFUS  # noqa: E402
+
+
+def couleurs_de_la_distinction(distinction: Optional[str]) -> dict:
+    """Teintes de la feuille, d'après la distinction obtenue.
+
+    Gris neutre par défaut : pas de mention, mention inconnue, ou mention
+    refusée pour mauvaise conduite.
+    """
+    texte = (distinction or "").strip().lower()
+    table = str.maketrans("àáâãäçèéêëìíîïñòóôõöùúûüýÿ", "aaaaaceeeeiiiinooooouuuuyy")
+    texte = texte.translate(table)
+
+    if not texte or any(mot in texte for mot in _MOTS_REFUS):
+        return COULEURS_DISTINCTION["NEUTRE"]
+    if "felicitation" in texte:
+        return COULEURS_DISTINCTION["FELICITATIONS"]
+    if "encouragement" in texte:
+        return COULEURS_DISTINCTION["ENCOURAGEMENTS"]
+    if "tableau" in texte or "honneur" in texte:
+        return COULEURS_DISTINCTION["TABLEAU"]
+    return COULEURS_DISTINCTION["NEUTRE"]
+
 
 def couleurs_du_cycle(cycle: Optional[str]) -> dict:
     """Teintes du cycle, bleu par défaut.
+
+    Ne sert plus au bulletin, qui se colore désormais d'après la distinction
+    (`couleurs_de_la_distinction`). Conservée pour le satisfecit : ce
+    certificat ne récompense QUE le Tableau d'honneur, donc une couleur tirée
+    de la distinction les rendrait tous identiques, et le cycle y reste
+    l'information utile.
 
     Le cycle arrive sous des formes variées selon l'école (« Collège »,
     « COLLEGE », « clg »). On ne reconnaît que le début du mot, sans
@@ -204,8 +260,7 @@ def _bloc_entete(pdf, d: dict, c: dict, y: float) -> float:
     pdf.setFont(GRAS, 8.8)
     pdf.setFillColor(black)
     pdf.drawRightString(LARGEUR - MARGE - 11, haut - 17, "REPUBLIQUE DE GUINEE")
-    pdf.setFont(GRAS_ITAL, 8.6)
-    pdf.drawRightString(LARGEUR - MARGE - 11, haut - 36, "Travail-Justice-Solidarité")
+    _devise_tricolore(pdf, LARGEUR - MARGE - 11, haut - 36)
 
     # Bloc central : logo puis identité de l'école.
     centre_x = LARGEUR / 2 + 10
@@ -226,6 +281,39 @@ def _bloc_entete(pdf, d: dict, c: dict, y: float) -> float:
         _centrer(pdf, contact, MARGE + UTILE * 0.14, UTILE * 0.80, bas + 11, REG, 8.4)
 
     return bas
+
+
+def _devise_tricolore(pdf, x_droite: float, y: float, taille: float = 8.6) -> None:
+    """« Travail - Justice - Solidarité » aux couleurs du drapeau.
+
+    Chaque mot porte sa couleur : rouge, jaune, vert, dans l'ordre du
+    drapeau guinéen. Les tirets restent noirs — en couleur, ils feraient
+    bavure entre deux mots.
+
+    Le bloc est calé À DROITE comme le reste de cette colonne : on mesure
+    donc l'ensemble d'abord, puis on écrit de gauche à droite depuis le
+    point de départ calculé. Écrire mot par mot en partant de la droite
+    donnerait un alignement faux dès que l'un des mots change de longueur.
+
+    Le jaune du drapeau (#FCD116) est illisible sur blanc : on l'assombrit
+    juste ce qu'il faut pour qu'il reste jaune à l'œil et lisible à
+    l'impression.
+    """
+    morceaux = [
+        ("Travail", HexColor("#CE1126")),   # rouge du drapeau
+        (" - ", black),
+        ("Justice", HexColor("#B8860B")),   # jaune assombri, lisible sur blanc
+        (" - ", black),
+        ("Solidarité", HexColor("#009460")),  # vert du drapeau
+    ]
+    pdf.setFont(GRAS_ITAL, taille)
+    largeur = sum(stringWidth(mot, GRAS_ITAL, taille) for mot, _ in morceaux)
+    x = x_droite - largeur
+    for mot, couleur in morceaux:
+        pdf.setFillColor(couleur)
+        pdf.drawString(x, y, mot)
+        x += stringWidth(mot, GRAS_ITAL, taille)
+    pdf.setFillColor(black)
 
 
 def _image_logo(pdf, chemin: Optional[str], x: float, y: float, taille: float) -> bool:
@@ -300,19 +388,25 @@ def _bloc_identite(pdf, d: dict, c: dict, y: float) -> float:
     _gauche(pdf, "Cycle :", MARGE + 2, haut - 12, GRAS, 12, 60)
     _gauche(pdf, d.get("cycle_libelle", ""), MARGE + 78, haut - 12, GRAS, 12, 160)
 
-    # QR de vérification à gauche, logo de l'école à droite : même côté, même
-    # ligne de base, mêmes retraits de marge. C'est bien la même image que dans
-    # l'en-tête — sur le modèle d'origine, l'école apparaît deux fois sur la
-    # feuille.
+    # QR de vérification à gauche, PHOTO DE L'ÉLÈVE à droite : même côté, même
+    # ligne de base, mêmes retraits de marge.
+    #
+    # La photo a remplacé le second logo de l'école. Deux fois le même logo sur
+    # une feuille n'apprenait rien ; la photo, elle, rattache le bulletin à son
+    # élève au premier coup d'œil, et c'est ce que le QR confirme ensuite.
+    #
+    # Repli en cascade, parce qu'une feuille doit toujours sortir : la photo,
+    # sinon le logo de l'école, sinon l'emblème dessiné.
     y_qr = haut - 20 - COTE_CAGE
     x_qr = MARGE + 2
-    x_logo = LARGEUR - MARGE - 2 - COTE_CAGE
+    x_photo = LARGEUR - MARGE - 2 - COTE_CAGE
     _qr(pdf, d.get("url_verification"), x_qr, y_qr, COTE_CAGE)
-    if not _image_logo(pdf, d.get("logo_chemin"), x_logo, y_qr, COTE_CAGE):
-        # L'emblème de secours est un dessin large et bas : on le centre dans
-        # la cage plutôt que de l'étirer à ses dimensions.
-        _embleme(pdf, c, x_logo + COTE_CAGE * 0.04, y_qr + COTE_CAGE * 0.26,
-                 COTE_CAGE * 0.92)
+    if not _image_logo(pdf, d.get("photo_chemin"), x_photo, y_qr, COTE_CAGE):
+        if not _image_logo(pdf, d.get("logo_chemin"), x_photo, y_qr, COTE_CAGE):
+            # L'emblème de secours est un dessin large et bas : on le centre
+            # dans la cage plutôt que de l'étirer à ses dimensions.
+            _embleme(pdf, c, x_photo + COTE_CAGE * 0.04, y_qr + COTE_CAGE * 0.26,
+                     COTE_CAGE * 0.92)
 
     # Ligne « Classe : … Effectif : … Matricule : … »
     y_classe = y_qr - 13
@@ -589,7 +683,9 @@ def dessiner_bulletin_zenith(pdf, d: dict) -> None:
     donc quand la classe a beaucoup de matières, et la case de décision — le
     seul espace qui existe pour être écrit à la main — absorbe ce qui reste.
     """
-    c = couleurs_du_cycle(d.get("cycle"))
+    # La couleur vient de la DISTINCTION, plus du cycle : c'est la récompense
+    # qui se voit sur la feuille, pas le niveau de l'élève.
+    c = couleurs_de_la_distinction(d.get("distinction"))
 
     y = HAUTEUR - MARGE
     y = _bloc_entete(pdf, d, c, y)
@@ -745,12 +841,33 @@ if __name__ == "__main__":
     dossier = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     dossier = os.environ.get("DOSSIER_APERCUS", dossier)
     os.makedirs(dossier, exist_ok=True)
+    # Une feuille par CYCLE : ce qui change encore avec lui, c'est l'échelle
+    # de notation (sur 10 au primaire) et le titre du signataire.
     for cycle in ("MATERNELLE", "PRIMAIRE", "COLLEGE", "LYCEE"):
         feuille = copy.deepcopy(FEUILLE_EXEMPLE)
         feuille["cycle"] = cycle
         feuille["cycle_libelle"] = cycle
         feuille["fonction_chef"] = FONCTION_PAR_CYCLE[cycle]
         chemin = os.path.join(dossier, f"bulletin-zenith-{cycle.lower()}.pdf")
+        with open(chemin, "wb") as f:
+            f.write(generer_pdf_zenith(feuille))
+        print(f"[OK] {chemin}")
+
+    # Une feuille par DISTINCTION : c'est elle qui donne maintenant la couleur.
+    # Quatre aperçus pour juger les quatre teintes côte à côte, le gris des
+    # élèves sans mention compris — c'est la feuille la plus imprimée, et
+    # celle qu'on oublie de regarder.
+    distinctions = [
+        ("felicitations",  "Tableau d'honneur + Félicitations"),
+        ("encouragements", "Tableau d'honneur + Encouragements"),
+        ("tableau",        "Tableau d'honneur"),
+        ("refuse",         "Tableau d'honneur refusé pour mauvaise conduite"),
+        ("sans-mention",   ""),
+    ]
+    for suffixe, texte in distinctions:
+        feuille = copy.deepcopy(FEUILLE_EXEMPLE)
+        feuille["distinction"] = texte
+        chemin = os.path.join(dossier, f"bulletin-zenith-distinction-{suffixe}.pdf")
         with open(chemin, "wb") as f:
             f.write(generer_pdf_zenith(feuille))
         print(f"[OK] {chemin}")

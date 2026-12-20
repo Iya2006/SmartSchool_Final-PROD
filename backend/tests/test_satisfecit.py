@@ -23,6 +23,7 @@ from app.models.academique import (
     AnneeScolaire, Bulletin, BulletinLigne, Classe, ClasseMatiere, Cycle, Eleve,
     Etablissement, Inscription, Matiere, Niveau, Trimestre, Utilisateur,
 )
+from app.core.zenith_baremes import SANCTION_CONDUITE_DEFAUT
 
 _C = [0]
 
@@ -236,8 +237,8 @@ class TestAccordAvecLeBulletin:
         from app.core.satisfecit_donnees import distinction_du_bulletin
 
         _el, b = _eleve(db, ecole, "Barry", 17.0, note_conduite=8.0)
-        assert distinction_du_bulletin(db, b) == "Blâme"
-        assert construire_bulletin(db, b.bulletin_id)["distinction"] == "Blâme"
+        assert distinction_du_bulletin(db, b) == SANCTION_CONDUITE_DEFAUT
+        assert construire_bulletin(db, b.bulletin_id)["distinction"] == SANCTION_CONDUITE_DEFAUT
 
 
 class TestJournalisation:

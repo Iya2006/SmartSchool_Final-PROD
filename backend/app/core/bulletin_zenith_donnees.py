@@ -85,6 +85,24 @@ def _chemin_logo(etablissement) -> Optional[str]:
     return chemin if os.path.isfile(chemin) else None
 
 
+def _chemin_photo(eleve) -> Optional[str]:
+    """Chemin disque de la photo de l'élève, si elle existe.
+
+    Même résolution que le logo de l'école : l'application enregistre une URL
+    servie par l'API, le PDF a besoin du fichier. Une URL externe est ignorée
+    plutôt que d'échouer — un bulletin ne doit jamais rater son impression à
+    cause d'une image.
+    """
+    import os
+
+    url = (getattr(eleve, "photo_url", "") or "").strip() if eleve else ""
+    if not url or url.startswith(("http://", "https://")):
+        return None
+    racine = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    chemin = os.path.join(racine, url.lstrip("/\\").replace("/", os.sep))
+    return chemin if os.path.isfile(chemin) else None
+
+
 def _cycle_de_la_classe(db: Session, classe) -> str:
     niveau = db.query(Niveau).filter(Niveau.niveau_id == classe.niveau_id).first()
     if not niveau:
@@ -252,6 +270,21 @@ def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
         key=lambda couple: 1 if est_la_conduite(couple[1].libelle, libelles_conduite) else 0,
     )
 
+    # Une matière où l'élève n'a aucune note NE FIGURE PAS sur la feuille
+    # Zénith — décision de l'école. Le calcul, lui, ne change pas : elle ne
+    # comptait déjà ni dans les totaux ni dans la moyenne.
+    #
+    # Ce qui se perd avec elle : une matière que l'enseignant a simplement
+    # oublié de noter disparaît aussi, et le bulletin ne la réclame plus.
+    # C'est l'écran Notes qui garde ce contrôle — il affiche le nombre de
+    # notes saisies par épreuve, et le bouton de validation en lot signale
+    # nommément les épreuves sans aucune note.
+    #
+    # Le bulletin CLASSIQUE continue de les afficher : cette règle ne vaut
+    # que pour Zénith.
+    lignes = [(ligne, matiere) for ligne, matiere in lignes
+              if ligne.moyenne_matiere is not None]
+
     matieres = []
     total_coef = 0.0
     total_notes = 0.0
@@ -310,6 +343,9 @@ def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
         "titre": _titre(bulletin, trimestre, annee),
         "tutelle": _lignes_tutelle(settings, etablissement),
         "logo_chemin": _chemin_logo(etablissement),
+        # Posée à droite du QR, dans la même cage. Absente, c'est le logo de
+        # l'école qui reprend sa place.
+        "photo_chemin": _chemin_photo(eleve),
         "ecole_nom": (etablissement.nom if etablissement else "").upper(),
         "ecole_cycles": (getattr(etablissement, "slogan", "") or "") if etablissement else "",
         "ecole_tel": _telephone(etablissement),

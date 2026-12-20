@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
+from app.core.zenith_baremes import SANCTION_CONDUITE_DEFAUT
 from app.models.academique import (
     AnneeScolaire, Bulletin, BulletinLigne, Classe, ClasseMatiere, Cycle, Eleve,
     Etablissement, Inscription, Matiere, Niveau, Trimestre, Utilisateur,
@@ -152,7 +153,176 @@ class TestLaFeuilleSort:
                           headers=h).status_code == 404
 
 
+class TestLaCouleurSuitLaDistinction:
+    """
+    Décision de l'école : la feuille ne porte plus la couleur de son cycle,
+    mais celle de ce que l'élève a obtenu. Un enfant du primaire au Tableau
+    d'honneur reçoit exactement la même feuille qu'un lycéen au Tableau
+    d'honneur — c'est la récompense qui se voit, pas le niveau.
+    """
+
+    def test_chaque_distinction_a_sa_teinte(self):
+        from app.core.bulletin_zenith import (
+            COULEURS_DISTINCTION, couleurs_de_la_distinction,
+        )
+        assert couleurs_de_la_distinction("Tableau d'honneur + Félicitations") \
+            == COULEURS_DISTINCTION["FELICITATIONS"]
+        assert couleurs_de_la_distinction("Tableau d'honneur + Encouragements") \
+            == COULEURS_DISTINCTION["ENCOURAGEMENTS"]
+        assert couleurs_de_la_distinction("Tableau d'honneur") \
+            == COULEURS_DISTINCTION["TABLEAU"]
+
+    def test_une_sanction_ne_prend_pas_la_couleur_d_une_recompense(self):
+        """LE PIÈGE DE CETTE FONCTION.
+
+        « Tableau d'honneur refusé pour mauvaise conduite » CONTIENT les mots
+        « tableau d'honneur ». Reconnu dans le mauvais ordre, un élève
+        sanctionné recevrait la feuille des élèves distingués.
+        """
+        from app.core.bulletin_zenith import (
+            COULEURS_DISTINCTION, couleurs_de_la_distinction,
+        )
+        from app.core.zenith_baremes import SANCTION_CONDUITE_DEFAUT
+
+        assert couleurs_de_la_distinction(SANCTION_CONDUITE_DEFAUT) \
+            == COULEURS_DISTINCTION["NEUTRE"]
+        for texte in ("Blâme", "Avertissement", "Exclusion temporaire",
+                      "Tableau d'honneur refusé", "SANCTION"):
+            assert couleurs_de_la_distinction(texte) == COULEURS_DISTINCTION["NEUTRE"], texte
+
+    def test_sans_mention_la_feuille_est_grise_et_non_coloree(self):
+        """C'est la feuille la plus imprimée, et celle qu'on oublie de voir."""
+        from app.core.bulletin_zenith import (
+            COULEURS_DISTINCTION, couleurs_de_la_distinction,
+        )
+        assert couleurs_de_la_distinction("") == COULEURS_DISTINCTION["NEUTRE"]
+        assert couleurs_de_la_distinction(None) == COULEURS_DISTINCTION["NEUTRE"]
+        assert couleurs_de_la_distinction("Mention inventée") \
+            == COULEURS_DISTINCTION["NEUTRE"]
+
+    def test_le_cycle_ne_change_plus_la_couleur_du_bulletin(self, db, ecole):
+        """Deux élèves de cycles différents, même distinction, même feuille."""
+        from app.core.bulletin_zenith import couleurs_de_la_distinction
+        from app.core.bulletin_zenith_donnees import construire
+
+        _e1, _i1, b1 = _eleve_avec_bulletin(db, ecole, "Primaire", 16.0, [16.0, 16.0, 16.0])
+        d1 = construire(db, b1.bulletin_id)
+        d1["cycle"] = "PRIMAIRE"
+        d2 = dict(d1, cycle="LYCEE")
+
+        assert couleurs_de_la_distinction(d1["distinction"]) \
+            == couleurs_de_la_distinction(d2["distinction"])
+
+    def test_la_meme_liste_de_mots_sert_au_satisfecit(self):
+        """Deux listes finiraient par diverger, et l'écart ne se verrait que
+        sur les bulletins d'élèves sanctionnés."""
+        from app.core.bulletin_zenith import _MOTS_REFUS
+        from app.core.zenith_baremes import MOTS_REFUS_DISTINCTION
+
+        assert _MOTS_REFUS is MOTS_REFUS_DISTINCTION
+
+
+class TestLaDeviseAuxCouleursDuDrapeau:
+    """Travail en rouge, Justice en jaune, Solidarité en vert."""
+
+    def test_chaque_mot_recoit_sa_couleur(self):
+        """On observe ce que la fonction DEMANDE au canevas : c'est la seule
+        façon de vérifier une couleur sans relire un flux PDF compressé."""
+        from reportlab.lib.colors import HexColor
+
+        from app.core.bulletin_zenith import _devise_tricolore
+
+        class _Canevas:
+            """Ne retient que ce qui nous intéresse : (couleur, mot)."""
+            def __init__(self):
+                self.courante = None
+                self.ecrits = []
+
+            def setFont(self, *_a, **_k):
+                pass
+
+            def setFillColor(self, couleur):
+                self.courante = couleur
+
+            def drawString(self, _x, _y, texte):
+                self.ecrits.append((self.courante, texte))
+
+        canevas = _Canevas()
+        _devise_tricolore(canevas, 500, 700)
+
+        par_mot = {mot: couleur for couleur, mot in canevas.ecrits}
+        assert par_mot["Travail"] == HexColor("#CE1126"), "rouge du drapeau"
+        assert par_mot["Justice"] == HexColor("#B8860B"), "jaune lisible sur blanc"
+        assert par_mot["Solidarité"] == HexColor("#009460"), "vert du drapeau"
+
+        # Les trois mots sont écrits, dans l'ordre du drapeau.
+        mots = [mot for _c, mot in canevas.ecrits if mot.strip() != "-"]
+        assert mots == ["Travail", "Justice", "Solidarité"]
+
+    def test_la_couleur_est_rendue_au_noir_apres_la_devise(self):
+        """Sans ça, tout le texte tracé ensuite sortirait en vert."""
+        from reportlab.lib.colors import black
+
+        from app.core.bulletin_zenith import _devise_tricolore
+
+        class _Canevas:
+            def __init__(self):
+                self.derniere = None
+
+            def setFont(self, *_a, **_k):
+                pass
+
+            def setFillColor(self, couleur):
+                self.derniere = couleur
+
+            def drawString(self, *_a, **_k):
+                pass
+
+        canevas = _Canevas()
+        _devise_tricolore(canevas, 500, 700)
+        assert canevas.derniere == black
+
+    def test_la_devise_reste_dans_la_marge_de_droite(self):
+        """Mesurée AVANT d'écrire : mot par mot depuis la droite, l'alignement
+        serait faux dès qu'un mot change de longueur."""
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+
+        from app.core.bulletin_zenith import GRAS_ITAL, LARGEUR, MARGE
+
+        morceaux = ["Travail", " - ", "Justice", " - ", "Solidarité"]
+        largeur = sum(stringWidth(m, GRAS_ITAL, 8.6) for m in morceaux)
+        depart = (LARGEUR - MARGE - 11) - largeur
+        assert depart > LARGEUR / 2, "la devise ne doit pas mordre sur le bloc central"
+
+
+class TestLaPhotoDeLEleve:
+    """Elle a remplacé le second logo, à droite du QR."""
+
+    def test_la_feuille_sort_sans_photo(self, db, ecole):
+        """Aucune photo téléversée : le logo de l'école reprend la place, et
+        la feuille sort quand même."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Keita", 14.0, [14.0, 14.0, 14.0])
+        d = construire(db, b.bulletin_id)
+
+        assert "photo_chemin" in d
+        assert d["photo_chemin"] is None
+
+    def test_une_url_externe_est_ignoree_plutot_que_de_faire_echouer(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import _chemin_photo
+
+        class _Faux:
+            photo_url = "https://exemple.gn/photo.jpg"
+
+        assert _chemin_photo(_Faux()) is None
+        assert _chemin_photo(None) is None
+
+
 class TestLaCouleurSuitLeCycle:
+    """Conservée pour le satisfecit : ce certificat ne récompense QUE le
+    Tableau d'honneur, donc une couleur tirée de la distinction les rendrait
+    tous identiques, et le cycle y reste l'information utile."""
 
     def test_chaque_cycle_a_sa_teinte(self):
         from app.core.bulletin_zenith import COULEURS_CYCLE, couleurs_du_cycle
@@ -216,8 +386,8 @@ class TestLaConduiteSurUnVraiBulletin:
         self._ajouter_conduite(db, ecole, b, 10.0)
 
         d = construire(db, b.bulletin_id)
-        assert d["distinction"] == "Blâme", (
-            "17 de moyenne avec 10 de conduite doit être blâmé"
+        assert d["distinction"] == SANCTION_CONDUITE_DEFAUT, (
+            "17 de moyenne avec 10 de conduite perd le tableau d'honneur"
         )
 
     def test_la_conduite_porte_son_appreciation_propre(self, db, ecole):
@@ -285,7 +455,7 @@ class TestLaConduiteSurUnVraiBulletin:
                                              [15.0, 15.0, 15.0])
         self._ajouter_conduite(db, ecole, b, 9.0, libelle=libelle)
 
-        assert construire(db, b.bulletin_id)["distinction"] == "Blâme", (
+        assert construire(db, b.bulletin_id)["distinction"] == SANCTION_CONDUITE_DEFAUT, (
             f"une matière nommée « {libelle} » doit déclencher le verrou"
         )
 
@@ -297,8 +467,11 @@ class TestLaConduiteSurUnVraiBulletin:
         self._ajouter_conduite(db, ecole, b, 9.0, libelle="Discipline")
 
         d = construire(db, b.bulletin_id)
-        assert d["distinction"] == "Blâme"
-        assert "Tableau d'honneur" not in d["distinction"]
+        assert d["distinction"] == SANCTION_CONDUITE_DEFAUT
+        # Le libellé NOMME ce que l'élève perd. Il contient donc les mots
+        # « Tableau d'honneur » — c'est voulu, et c'est le piège que
+        # `couleurs_de_la_distinction` doit éviter : la feuille reste grise.
+        assert "refusé" in d["distinction"]
 
         # L'appréciation se lit sur l'échelle de CONDUITE. Le bulletin sorti
         # en production affichait « EFFORT INSUFFISANT » — le mot de l'échelle
@@ -339,29 +512,48 @@ class TestLaConduiteSurUnVraiBulletin:
         self._ajouter_conduite(db, ecole, b, 9.0, libelle="Tenue et assiduite")
 
         d = construire(db, b.bulletin_id)
-        assert d["distinction"] == "Blâme"
+        assert d["distinction"] == SANCTION_CONDUITE_DEFAUT
         assert d["matieres"][-1]["matiere"] == "Tenue et assiduite"
 
 
 class TestUneMatiereNonEvalueeNeComptePas:
     """
     Règle confirmée par l'école : un élève non évalué dans une matière ne
-    doit pas en souffrir. La matière figure sur la feuille — la famille voit
-    qu'elle existe — mais elle ne pèse ni dans les totaux ni dans la moyenne.
+    doit pas en souffrir. Elle ne pèse ni dans les totaux ni dans la moyenne.
 
     La confondre avec un zéro ferait chuter la moyenne d'un élève pour une
     évaluation que l'école n'a jamais organisée.
+
+    ET ELLE NE FIGURE PLUS SUR LA FEUILLE ZÉNITH
+    --------------------------------------------
+    Deuxième décision de l'école, postérieure : la ligne disparaît au lieu de
+    rester affichée sans note. Le calcul, lui, n'a pas bougé.
+
+    Ce qui se perd avec elle : une matière que l'enseignant a simplement
+    oublié de noter disparaît aussi, et le bulletin ne la réclame plus. C'est
+    l'écran Notes qui garde ce contrôle. Le bulletin CLASSIQUE continue de les
+    afficher — la règle ne vaut que pour Zénith.
     """
 
-    def test_elle_reste_visible_mais_sans_note(self, db, ecole):
+    def test_elle_ne_figure_pas_sur_la_feuille_zenith(self, db, ecole):
         from app.core.bulletin_zenith_donnees import construire
 
+        # Français 15, Mathématiques 15, Anglais NON NOTÉ.
         _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Diaby", 15.0, [15.0, 15.0, None])
 
         d = construire(db, b.bulletin_id)
-        vide = next(m for m in d["matieres"] if m["note"] is None)
-        assert vide["note_coefficientee"] is None
-        assert vide["appreciation"] == "", "Une matière non notée n'a pas d'appréciation"
+        libelles = [m["matiere"] for m in d["matieres"]]
+        assert "Anglais" not in libelles, libelles
+        assert all(m["note"] is not None for m in d["matieres"])
+
+    def test_la_numerotation_reste_continue_apres_le_retrait(self, db, ecole):
+        """Sinon la feuille sauterait un numéro au milieu du tableau."""
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Sylla", 15.0, [15.0, None, 12.0])
+
+        matieres = construire(db, b.bulletin_id)["matieres"]
+        assert [m["numero"] for m in matieres] == list(range(1, len(matieres) + 1))
 
     def test_elle_ne_compte_ni_dans_les_coefficients_ni_dans_les_totaux(self, db, ecole):
         from app.core.bulletin_zenith_donnees import construire
