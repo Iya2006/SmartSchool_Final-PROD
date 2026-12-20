@@ -24,6 +24,7 @@ from app.api.finance import router as finance_router
 from app.api.vie_scolaire import router as vie_scolaire_router
 from app.api.parametrage import router as parametrage_router
 from app.api.parametrage import public_router as parametrage_public_router
+from app.api.bulletins_publics import router as bulletins_publics_router
 from app.api.recus_publics import router as recus_publics_router
 from app.api.matieres import router as matieres_router
 from app.api.emploi_du_temps import router as emploi_router
@@ -603,6 +604,9 @@ app.include_router(parametrage_public_router) # GET établissement + settings (s
 # Vérification d'un reçu par son QR code : ouverte à tous, mais n'accepte que
 # numéro + code signé (app/api/recus_publics.py), avec limitation de débit.
 app.include_router(recus_publics_router)
+# Le QR imprime sur un bulletin Zenith : identifiant + code signe
+# (app/api/bulletins_publics.py), meme limitation de debit.
+app.include_router(bulletins_publics_router)
 
 # Servir les fichiers uploadés avec support CORS pour permettre l'exportation PDF/canvas côté client
 from fastapi.staticfiles import StaticFiles

@@ -26,6 +26,7 @@ const FULLSCREEN_PATHS = [
     '/personnel/portail',
     '/hors-ligne',
     '/verifier-recu',
+    '/verifier-bulletin',
 ];
 
 function AppShellInner({ children }: { children: React.ReactNode }) {

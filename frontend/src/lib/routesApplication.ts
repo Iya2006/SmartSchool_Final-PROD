@@ -97,5 +97,6 @@ export const ROUTES_PUBLIQUES: readonly string[] = [
     '/login',
     '/login/ecole',
     '/selection-etablissement',
+    '/verifier-bulletin',
     '/verifier-recu',
 ];
