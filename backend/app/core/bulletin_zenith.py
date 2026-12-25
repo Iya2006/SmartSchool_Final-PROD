@@ -111,11 +111,9 @@ def couleurs_de_la_distinction(distinction: Optional[str]) -> dict:
 def couleurs_du_cycle(cycle: Optional[str]) -> dict:
     """Teintes du cycle, bleu par défaut.
 
-    Ne sert plus au bulletin, qui se colore désormais d'après la distinction
-    (`couleurs_de_la_distinction`). Conservée pour le satisfecit : ce
-    certificat ne récompense QUE le Tableau d'honneur, donc une couleur tirée
-    de la distinction les rendrait tous identiques, et le cycle y reste
-    l'information utile.
+    Ne sert plus ni au bulletin ni au satisfecit, qui se colorent tous deux
+    d'après la distinction (`couleurs_de_la_distinction`) : l'école veut que
+    les deux documents remis ensemble portent la même teinte.
 
     Le cycle arrive sous des formes variées selon l'école (« Collège »,
     « COLLEGE », « clg »). On ne reconnaît que le début du mot, sans
@@ -407,6 +405,26 @@ def _bloc_identite(pdf, d: dict, c: dict, y: float) -> float:
             # dans la cage plutôt que de l'étirer à ses dimensions.
             _embleme(pdf, c, x_photo + COTE_CAGE * 0.04, y_qr + COTE_CAGE * 0.26,
                      COTE_CAGE * 0.92)
+
+    # Le NOM DE L'ÉLÈVE, au centre, entre le QR et la photo : c'est la ligne
+    # que la famille cherche d'abord, et sans elle un bulletin ne se rattache
+    # à personne. Il prend toute la largeur libre entre les deux cages ; un nom
+    # très long se réduit avant d'être coupé.
+    x_nom = x_qr + COTE_CAGE + 10
+    largeur_nom = x_photo - 10 - x_nom
+    _centrer(pdf, "Nom et prénom(s) de l'élève", x_nom, largeur_nom,
+             y_qr + COTE_CAGE * 0.64, ITAL, 9.5)
+    nom_eleve = _texte(d.get("eleve")).strip()
+    if nom_eleve:
+        taille_nom = 16.0
+        while taille_nom > 10 and stringWidth(nom_eleve, GRAS, taille_nom) > largeur_nom - 4:
+            taille_nom -= 0.5
+        _centrer(pdf, nom_eleve, x_nom, largeur_nom, y_qr + COTE_CAGE * 0.28, GRAS,
+                 taille_nom, c["fonce"])
+    pdf.setStrokeColor(c["fonce"])
+    pdf.setLineWidth(0.8)
+    pdf.line(x_nom + largeur_nom * 0.12, y_qr + COTE_CAGE * 0.20,
+             x_nom + largeur_nom * 0.88, y_qr + COTE_CAGE * 0.20)
 
     # Ligne « Classe : … Effectif : … Matricule : … »
     y_classe = y_qr - 13
@@ -752,6 +770,7 @@ FEUILLE_EXEMPLE = {
     "classe": "Terminale SS B",
     "effectif": 72,
     "matricule": "",
+    "eleve": "MARIAMA DIALLO",            # prénom puis nom, en capitales
     # Adresse signée que le QR ouvre (app/core/verification_bulletin.py).
     # Sur l'exemple, le code est volontairement faux : scanner cet aperçu
     # affiche « non authentique », ce qui est exactement le comportement

@@ -16,12 +16,14 @@ double signature — parce que c'est ce qui lui donne sa valeur aux yeux de
 l'enfant et de sa famille. La mise en page suit le modèle de certificat
 validé par l'école.
 
-LA COULEUR DIT LE CYCLE, L'OR DIT LA DISTINCTION
--------------------------------------------------
-Le bleu nuit du modèle devient la teinte du cycle — rose en maternelle,
-marron au primaire, vert au collège, bleu au lycée. L'or ne bouge jamais :
-il ne désigne pas un niveau d'enseignement mais une récompense, et c'est
-vrai dans les quatre cycles.
+LA MÊME COULEUR QUE LE BULLETIN ZÉNITH
+--------------------------------------
+Décision de l'école : le satisfecit porte exactement la teinte du bulletin
+qu'il accompagne, c'est-à-dire celle de la DISTINCTION obtenue (or pour les
+Félicitations, vert pour les Encouragements, bleu pour le Tableau d'honneur
+seul). Remis ensemble, les deux documents se reconnaissent comme une paire.
+La même fonction (`couleurs_de_la_distinction`) colore les deux : ils ne
+peuvent pas diverger. Les filets dorés du diplôme, eux, ne bougent pas.
 
 L'ÉLIGIBILITÉ NE SE DÉCIDE PAS ICI
 -----------------------------------
@@ -35,7 +37,12 @@ from reportlab.lib.colors import Color, HexColor, black, white
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.pdfgen import canvas as canvas_mod
 
-from app.core.bulletin_zenith import _image_logo, _tronquer, couleurs_du_cycle
+from app.core.bulletin_zenith import (
+    COULEURS_DISTINCTION,
+    _image_logo,
+    _tronquer,
+    couleurs_de_la_distinction,
+)
 
 LARGEUR, HAUTEUR = landscape(A4)
 
@@ -257,8 +264,12 @@ def _cadre(pdf, c: dict) -> None:
 
 def dessiner_satisfecit(pdf, d: dict) -> None:
     """Une feuille complète, à l'italienne."""
-    c = couleurs_du_cycle(d.get("cycle"))
+    # La teinte du bulletin Zénith, tirée de la même distinction.
+    c = couleurs_de_la_distinction(d.get("distinction"))
     h = HAUTEUR
+    # Sur la vague or des Félicitations, le titre doré se perdrait : il passe
+    # à l'or clair pour rester lisible.
+    or_titre = OR_CLAIR if c is COULEURS_DISTINCTION["FELICITATIONS"] else OR
 
     pdf.setFillColor(white)
     pdf.rect(0, 0, LARGEUR, HAUTEUR, stroke=0, fill=1)
@@ -268,7 +279,7 @@ def dessiner_satisfecit(pdf, d: dict) -> None:
     _vague_or(pdf)
 
     # ── Titre, posé sur la vague ──
-    _espace(pdf, "SATISFECIT", 62, h - 92, TITRE, 44, OR, 1.5)
+    _espace(pdf, "SATISFECIT", 62, h - 92, TITRE, 44, or_titre, 1.5)
     _espace(pdf, "TABLEAU D'HONNEUR", 66, h - 115, CORPS_GRAS, 12.5, white, 2.4)
 
     # L'école, discrètement, en haut à droite sur la vague.

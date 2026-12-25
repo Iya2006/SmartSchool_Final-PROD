@@ -268,3 +268,47 @@ class TestJournalisation:
 
         client.get(f"/api/evaluations/bulletins/{b.bulletin_id}/satisfecit/pdf", headers=h)
         assert db.query(AuditLog).filter(AuditLog.module == "SATISFECIT").count() == avant
+
+
+class TestLaMemeCouleurQueLeBulletin:
+    """Remis ensemble, le bulletin Zénith et le satisfecit portent la même teinte :
+    celle de la distinction, plus celle du cycle."""
+
+    def _couleurs_peintes(self, feuille):
+        import io
+
+        from reportlab.pdfgen import canvas as canvas_mod
+
+        from app.core.satisfecit import dessiner_satisfecit
+
+        peintes = []
+
+        class Canevas(canvas_mod.Canvas):
+            def setFillColor(self, couleur, *args, **kwargs):
+                peintes.append(couleur)
+                return super().setFillColor(couleur, *args, **kwargs)
+
+        dessiner_satisfecit(Canevas(io.BytesIO()), feuille)
+        return peintes
+
+    @pytest.mark.parametrize("distinction, cle", [
+        ("Tableau d'honneur + Félicitations", "FELICITATIONS"),
+        ("Tableau d'honneur + Encouragements", "ENCOURAGEMENTS"),
+        ("Tableau d'honneur", "TABLEAU"),
+    ])
+    def test_la_teinte_est_celle_du_bulletin(self, distinction, cle):
+        from app.core.bulletin_zenith import (
+            COULEURS_CYCLE, COULEURS_DISTINCTION, couleurs_de_la_distinction,
+        )
+
+        # Un élève du primaire : avant, son satisfecit sortait marron.
+        peintes = self._couleurs_peintes({"cycle": "PRIMAIRE", "distinction": distinction,
+                                          "eleve": "TEST BAH"})
+        assert couleurs_de_la_distinction(distinction) is COULEURS_DISTINCTION[cle]
+        assert COULEURS_DISTINCTION[cle]["fonce"] in peintes
+        assert COULEURS_CYCLE["PRIMAIRE"]["fonce"] not in peintes
+
+    def test_le_cycle_ne_change_plus_la_couleur(self):
+        base = {"distinction": "Tableau d'honneur", "eleve": "TEST BAH"}
+        assert self._couleurs_peintes({**base, "cycle": "MATERNELLE"}) \
+            == self._couleurs_peintes({**base, "cycle": "LYCEE"})

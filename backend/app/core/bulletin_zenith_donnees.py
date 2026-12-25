@@ -353,6 +353,8 @@ def construire(db: Session, bulletin_id: int, base_publique: str = "") -> dict:
         "classe": classe.libelle or classe.code or "",
         "effectif": effectif or "",
         "matricule": eleve.matricule if eleve else "",
+        # Même écriture que sur le satisfecit : prénom puis nom, en capitales.
+        "eleve": f"{eleve.prenom or ''} {eleve.nom or ''}".strip().upper() if eleve else "",
         "url_verification": url,
         "matieres": matieres,
         "total_coefficients": int(total_coef) if float(total_coef).is_integer() else round(total_coef, 2),

@@ -711,3 +711,42 @@ class TestLAuthenticite:
 
         url = url_verification("https://exemple.gn", 42, "AAAA-BBBB-CCCC")
         assert "b=42" in url and "c=AAAA-BBBB-CCCC" in url
+
+
+class TestLeNomDeLEleve:
+    """Un bulletin sans le nom de l'élève ne se rattache à personne."""
+
+    def test_le_nom_vient_de_la_fiche_de_l_eleve(self, db, ecole):
+        from app.core.bulletin_zenith_donnees import construire
+
+        _el, _insc, b = _eleve_avec_bulletin(db, ecole, "Diallo", 14.0, [14.0, 14.0, 14.0])
+        assert construire(db, b.bulletin_id)["eleve"] == "TEST DIALLO"
+
+    def test_le_nom_est_imprime_sur_la_feuille(self):
+        import copy
+        import io
+
+        from reportlab.pdfgen import canvas as canvas_mod
+
+        from app.core.bulletin_zenith import FEUILLE_EXEMPLE, dessiner_bulletin_zenith
+
+        ecrits = []
+
+        class Canevas(canvas_mod.Canvas):
+            def drawCentredString(self, x, y, texte, *args, **kwargs):
+                ecrits.append(texte)
+                return super().drawCentredString(x, y, texte, *args, **kwargs)
+
+        feuille = copy.deepcopy(FEUILLE_EXEMPLE)
+        feuille["eleve"] = "AÏSSATOU MARIAMA CAMARA"
+        dessiner_bulletin_zenith(Canevas(io.BytesIO()), feuille)
+        assert "AÏSSATOU MARIAMA CAMARA" in ecrits
+
+    def test_un_nom_tres_long_tient_entre_le_qr_et_la_photo(self):
+        import copy
+
+        from app.core.bulletin_zenith import FEUILLE_EXEMPLE, generer_pdf_zenith
+
+        feuille = copy.deepcopy(FEUILLE_EXEMPLE)
+        feuille["eleve"] = "MAMADOU ALPHA OUMAR SADIOU BOUBACAR DIALLO-CAMARA"
+        assert generer_pdf_zenith(feuille)[:4] == b"%PDF"
